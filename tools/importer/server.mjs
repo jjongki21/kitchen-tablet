@@ -134,21 +134,38 @@ async function organize({ url, text }) {
 
   if (!ai) throw new UserError('Gemini API 키가 설정되지 않았어요. tools\\importer\\.env 파일에 GEMINI_API_KEY를 넣어 주세요.');
 
-  let result, usedModel;
-  for (const [i, model] of MODELS.entries()) {
-    try {
-      result = await generate(model, `${material}\n\n위 자료에서 레시피를 정리해 주세요.`);
-      usedModel = model;
-      break;
-    } catch (e) {
-      const last = i === MODELS.length - 1;
-      if (!last && e instanceof ApiError && (e.status === 404 || e.status === 429)) {
-        console.log(`${model}: ${e.status === 404 ? '모델 없음' : '무료 사용량 초과'} → 다음 모델로`);
-        continue;
+  // 404(모델 없음)·429(무료 사용량 초과)는 바로 다음 모델로,
+  // 500·503·504(서버가 바쁨, 보통 잠깐)는 같은 모델로 잠시 뒤 다시 해 보고 그래도 안 되면 다음 모델로.
+  const prompt = `${material}\n\n위 자료에서 레시피를 정리해 주세요.`;
+  const BUSY_RETRY_DELAYS = [2000, 5000];
+  let result, usedModel, lastError;
+  outer: for (const model of MODELS) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        result = await generate(model, prompt);
+        usedModel = model;
+        break outer;
+      } catch (e) {
+        lastError = e;
+        const status = e instanceof ApiError ? e.status : 0;
+        if (status === 404 || status === 429) {
+          console.log(`${model}: ${status === 404 ? '모델 없음' : '무료 사용량 초과'} → 다음 모델로`);
+          continue outer;
+        }
+        if (status === 500 || status === 503 || status === 504) {
+          if (attempt < BUSY_RETRY_DELAYS.length) {
+            console.log(`${model}: 서버가 바쁨 (${status}) → ${BUSY_RETRY_DELAYS[attempt] / 1000}초 뒤 다시 시도`);
+            await new Promise((r) => setTimeout(r, BUSY_RETRY_DELAYS[attempt]));
+            continue;
+          }
+          console.log(`${model}: 계속 바쁨 → 다음 모델로`);
+          continue outer;
+        }
+        throw e;
       }
-      throw e;
     }
   }
+  if (!usedModel) throw lastError;
   console.log(`정리 완료 (${usedModel})`);
 
   if (result.blockReason) throw new UserError(`Gemini가 이 페이지 처리를 거절했어요 (${result.blockReason}). 다른 페이지로 시도해 주세요.`);
@@ -269,7 +286,7 @@ function apiErrorMessage(e) {
       case 401: case 403: return [401, 'Gemini API 키가 올바르지 않거나 권한이 없어요. .env의 GEMINI_API_KEY를 확인해 주세요.'];
       case 404: return [404, `쓸 수 있는 모델을 찾지 못했어요 (${MODEL}). .env의 RECIPE_MODEL을 확인해 주세요.`];
       case 429: return [429, '무료 사용량을 다 썼어요. 잠시 뒤(하루 한도라면 내일) 다시 시도해 주세요.'];
-      case 500: case 503: return [503, 'Gemini 서버가 바빠요. 잠시 후 다시 시도해 주세요.'];
+      case 500: case 503: case 504: return [503, 'Gemini 서버가 지금 많이 바빠요. 모든 모델로 여러 번 시도했지만 안 됐어요. 몇 분 뒤 다시 시도해 주세요.'];
       default: return [502, `Gemini API 오류 (${e.status}): ${e.message}`];
     }
   }
