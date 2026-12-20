@@ -117,7 +117,7 @@ function beep(freq = 880, dur = 0.15, times = 1) {
   } catch (_) {}
 }
 
-let speaking = false;
+let speaking = false, speakGuard;
 function speak(text) {
   if (!state.settings.tts || !window.speechSynthesis) return;
   speechSynthesis.cancel();
@@ -126,8 +126,16 @@ function speak(text) {
   const ko = speechSynthesis.getVoices().find((v) => v.lang.startsWith('ko'));
   if (ko) u.voice = ko;
   speaking = true; pauseRecognition();
-  const done = () => { speaking = false; updateMic(); resumeRecognition(); };
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true; clearTimeout(speakGuard);
+    speaking = false; updateMic(); resumeRecognition();
+  };
   u.onend = done; u.onerror = done;
+  // 안드로이드 Chrome은 가끔 onend를 안 보내서 듣기가 영영 멈춘다 → 넉넉한 시간이 지나면 강제로 끝낸다
+  clearTimeout(speakGuard);
+  speakGuard = setTimeout(done, 2500 + text.length * 180);
   updateMic();
   speechSynthesis.speak(u);
 }
@@ -330,12 +338,13 @@ function colHtml(it, idx) {
       <span class="num">${idx + 1}</span>
       <h2>${esc(r.title)}</h2>
       <span class="prog">${Math.min(it.step + 1, r.steps.length)}/${r.steps.length}</span>
+      <button class="ings-btn" data-ings="${idx}">재료</button>
       <button class="x" data-remove="${idx}" aria-label="이 요리 빼기">✕</button>
     </header>
     <div class="timer-bar" data-timer="${idx}"></div>
-    <details class="ings"><summary>재료 ${r.ingredients.length}개</summary>${esc(r.ingredients.join(' · '))}</details>
+    <div class="ings-pop" data-ings="${idx}"><b>재료</b> ${esc(r.ingredients.join(' · '))}<span class="close">닫기 ✕</span></div>
     <ol class="steps">
-      ${r.steps.map((s, i) => `<li class="step ${i < it.step ? 'done' : i === it.step ? 'current' : i === it.step + 1 ? 'next' : ''}" data-step="${idx}:${i}"><span class="n">${i + 1}</span><span>${esc(s)}</span></li>`).join('')}
+      ${r.steps.map((s, i) => `<li class="step ${i < it.step ? 'done' : i === it.step ? 'current' : i <= it.step + 2 ? 'next' : ''}" data-step="${idx}:${i}"><span class="n">${i + 1}</span><span>${esc(s)}</span></li>`).join('')}
       ${finished ? '<li class="finished">완성! 🎉</li>' : ''}
     </ol>
     <footer class="col-foot">
@@ -348,7 +357,8 @@ function colHtml(it, idx) {
 function scrollToCurrent(col) {
   const list = $('.steps', col);
   const cur = $('.step.current', col) || $('.finished', col);
-  if (list && cur) list.scrollTop = cur.offsetTop - list.offsetTop - list.clientHeight * 0.25;
+  // 지금 단계를 맨 위에 붙여서, 그 아래로 다음 단계들이 최대한 많이 보이게 한다
+  if (list && cur) list.scrollTop = cur.offsetTop - list.offsetTop - 4;
 }
 
 function setFocus(idx, scroll = true) {
@@ -412,7 +422,8 @@ function updateTimers() {
         : `<span class="time done">⏰ 시간 됐어요!</span><button class="start" data-cancel="${idx}" style="flex:none">확인</button>`;
     } else if (bar) {
       const sec = it.step < r.steps.length ? stepTimer(r.steps[it.step]) : 0;
-      const html = sec ? `<button class="start" data-start="${idx}:${sec}">⏱ ${fmtKo(sec)} 타이머 시작</button>` : `<span class="noop">타이머 없음 · "타이머 3분"이라고 말해도 돼요</span>`;
+      // 타이머가 없는 단계에서는 줄을 비워 숨긴다 (단계 목록 공간을 넓히려고)
+      const html = sec ? `<button class="start" data-start="${idx}:${sec}">⏱ ${fmtKo(sec)} 타이머 시작</button>` : '';
       if (bar.dataset.html !== html) { bar.innerHTML = html; bar.dataset.html = html; }
       return;
     }
@@ -642,34 +653,64 @@ function readAllTimers() {
 
 /* ---------------- 음성 인식 ---------------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
 let rec = null, wantListen = false, listening = false, awakeUntil = 0, restartTimer;
+// 진단용 (설정 화면에 보여준다)
+const voiceDiag = { starts: 0, results: 0, lastHeard: '', lastError: '', lastErrorAt: 0 };
 
-function wakeRegex() {
-  const w = nospace(state.settings.wakeName || '대지야');
-  return new RegExp(w.split('').map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'));
+/* 호출어 비교: 소리가 같은 모음을 하나로 본다.
+   "대지야"는 인식기가 "돼지야", "데지야", "대지아"로 적기 쉬워서 글자 그대로 비교하면 거의 안 맞는다. */
+const VOWEL_GROUP = { 5: 1, 10: 1, 11: 1, 15: 1, 3: 1, 7: 1, 2: 0, 6: 4 }; // ㅔㅙㅚㅞㅒㅖ→ㅐ, ㅑ→ㅏ, ㅕ→ㅓ
+function soundKey(ch) {
+  const c = ch.charCodeAt(0) - 0xac00;
+  if (c < 0 || c > 11171) return ch;
+  const L = Math.floor(c / 588), V = Math.floor((c % 588) / 28), T = c % 28;
+  return String.fromCharCode(0xac00 + (L * 21 + (VOWEL_GROUP[V] ?? V)) * 28 + T);
 }
+/** text 안에서 호출어를 찾아 그 뒤의 말을 돌려준다. 없으면 null */
+function stripWake(text) {
+  const wake = nospace(state.settings.wakeName || '대지야').split('').map(soundKey).join('');
+  const chars = [], pos = [];
+  [...text].forEach((ch, i) => { if (!/\s/.test(ch)) { chars.push(soundKey(ch)); pos.push(i); } });
+  const at = chars.join('').indexOf(wake);
+  if (at < 0) return null;
+  const endPos = pos[at + wake.length - 1];
+  return [...text].slice(endPos + 1).join('').replace(/^[\s,.!?]+/, '');
+}
+
+const VOICE_ERRORS = {
+  'not-allowed': '마이크 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠 → 권한 → 마이크를 허용해 주세요.',
+  'service-not-allowed': '음성 인식을 쓸 수 없어요. Chrome 설정 → 사이트 설정 → 마이크를 확인해 주세요.',
+  'audio-capture': '마이크를 찾지 못했어요. 다른 앱이 마이크를 쓰고 있는지 확인해 주세요.',
+  'network': '음성 인식 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.',
+  'language-not-supported': '이 기기에서 한국어 음성 인식을 쓸 수 없어요. "Google 음성 인식 및 합성" 앱을 확인해 주세요.',
+};
 
 function ensureRec() {
   if (rec || !SR) return;
   rec = new SR();
   rec.lang = 'ko-KR';
-  rec.continuous = true;
+  // 안드로이드 Chrome은 continuous 모드에서 결과가 중복되거나 멈추는 일이 있어, 한 마디씩 듣고 다시 시작한다
+  rec.continuous = !IS_ANDROID;
   rec.interimResults = false;
   rec.maxAlternatives = 3;
-  rec.onstart = () => { listening = true; updateMic(); };
+  rec.onstart = () => { listening = true; voiceDiag.starts++; updateMic(); };
   rec.onend = () => {
     listening = false; updateMic();
     if (wantListen && !speaking) { clearTimeout(restartTimer); restartTimer = setTimeout(safeStart, 250); }
   };
   rec.onerror = (e) => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+    if (e.error === 'no-speech' || e.error === 'aborted') return; // 조용했거나 우리가 멈춘 것
+    voiceDiag.lastError = e.error; voiceDiag.lastErrorAt = Date.now();
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'language-not-supported') {
       wantListen = false; updateMic();
-      toast('마이크 권한이 필요해요. (HTTPS 또는 localhost에서 열어야 해요)', 5000);
     }
+    toast(VOICE_ERRORS[e.error] || `음성 인식 오류: ${e.error}`, 6000);
   };
   rec.onresult = (e) => {
     for (let i = e.resultIndex; i < e.results.length; i++) {
       if (!e.results[i].isFinal) continue;
+      voiceDiag.results++;
       handleUtterance([...e.results[i]].map((a) => a.transcript.trim()).filter(Boolean));
     }
   };
@@ -706,15 +747,16 @@ function showHeard(text, ok) {
 
 function handleUtterance(alts) {
   if (!alts.length) return;
+  voiceDiag.lastHeard = alts[0];
   const s = state.settings;
   let woke = false;
   for (const raw of alts) {
     let text = raw;
     if (s.wakeWord) {
-      const m = text.match(wakeRegex());
-      if (m) {
+      const after = stripWake(text);
+      if (after !== null) {
         woke = true;
-        text = text.slice(m.index + m[0].length).replace(/^[\s,.!?]+/, '');
+        text = after;
         if (!text) {
           awakeUntil = Date.now() + 8000; updateMic(); beep(880, 0.08);
           setTimeout(updateMic, 8100);
@@ -727,6 +769,8 @@ function handleUtterance(alts) {
     if (runCommand(text)) { awakeUntil = 0; updateMic(); showHeard(raw, true); beep(1175, 0.06); return; }
   }
   if (!s.wakeWord || woke) { showHeard(alts[0], false); toast(`"${alts[0]}" — 잘 모르겠어요`); awakeUntil = 0; updateMic(); }
+  // 호출어 없이 들린 말도 흐리게 보여줘서, 인식은 되고 있다는 걸 알 수 있게 한다
+  else showHeard(`${alts[0]}  (호출어 "${s.wakeName}"를 못 들었어요)`, false);
 }
 
 /* ---------------- 화면 꺼짐 방지 ---------------- */
@@ -788,6 +832,7 @@ document.addEventListener('click', (e) => {
   if (e.target.id === 'openPrep') return openPrep();
   if (e.target.closest('.prep-item')) return e.target.closest('.prep-item').classList.toggle('missing');
   // 세션
+  if ((v = d('ings')) != null) { $(`.col[data-col="${v}"]`)?.classList.toggle('show-ings'); return; }
   if ((v = d('next'))) return moveStep(+v, 1);
   if ((v = d('prev'))) return moveStep(+v, -1);
   if ((v = d('start'))) { const [i, sec] = v.split(':').map(Number); return startTimer(i, sec); }
@@ -812,7 +857,30 @@ document.addEventListener('click', (e) => {
 function openSettings() {
   const f = $('#settingsForm'), s = state.settings;
   f.wakeWord.checked = s.wakeWord; f.wakeName.value = s.wakeName; f.tts.checked = s.tts; f.keepAwake.checked = s.keepAwake;
+  renderVoiceDiag();
   $('#settingsDlg').showModal();
+}
+
+async function renderVoiceDiag() {
+  let perm = '알 수 없음';
+  try {
+    const p = await navigator.permissions.query({ name: 'microphone' });
+    perm = { granted: '허용됨 ✅', denied: '차단됨 ❌ (주소창 자물쇠 → 권한 → 마이크 허용)', prompt: '아직 묻지 않음 (🎤를 누르면 물어봐요)' }[p.state] || p.state;
+  } catch (_) {}
+  const koVoice = window.speechSynthesis?.getVoices().some((v) => v.lang.startsWith('ko'));
+  const ago = (t) => (t ? `${Math.round((Date.now() - t) / 1000)}초 전` : '');
+  const rows = [
+    ['음성 인식 지원', SR ? '예 ✅' : '아니요 ❌ (안드로이드 Chrome에서 열어 주세요)'],
+    ['보안 연결(HTTPS)', isSecureContext ? '예 ✅' : '아니요 ❌ (https 주소로 열어야 마이크를 쓸 수 있어요)'],
+    ['마이크 권한', perm],
+    ['지금 상태', !wantListen ? '꺼짐 (🎤를 눌러 켜요)' : speaking ? '말하는 중' : listening ? '듣는 중 ✅' : '다시 시작하는 중'],
+    ['듣기 시작한 횟수 / 알아들은 말', `${voiceDiag.starts}번 / ${voiceDiag.results}번`],
+    ['마지막으로 들은 말', voiceDiag.lastHeard ? `“${voiceDiag.lastHeard}”` : '없음'],
+    ['마지막 오류', voiceDiag.lastError ? `${voiceDiag.lastError} (${ago(voiceDiag.lastErrorAt)})` : '없음'],
+    ['한국어 읽어주기 음성', koVoice ? '있음 ✅' : '없음 (읽어주기가 안 될 수 있어요)'],
+    ['기기', IS_ANDROID ? '안드로이드' : '안드로이드 아님'],
+  ];
+  $('#voiceDiag').innerHTML = rows.map(([k, v]) => `<li><b>${esc(k)}</b>: ${esc(v)}</li>`).join('');
 }
 $('#settingsDlg').addEventListener('close', () => {
   const f = $('#settingsForm');
@@ -823,7 +891,7 @@ $('#settingsDlg').addEventListener('close', () => {
 $('#cmdTestBtn').addEventListener('click', () => {
   const v = $('#cmdTest').value.trim();
   if (!v) return;
-  const ok = runCommand(v.replace(wakeRegex(), '').trim());
+  const ok = runCommand((stripWake(v) ?? v).trim());
   showHeard(v, !!ok);
   if (!ok) toast(`"${v}" — 잘 모르겠어요`);
   $('#cmdTest').value = '';
@@ -879,4 +947,4 @@ if (!['home', 'library', 'session'].includes(state.view)) state.view = 'home';
 render(); updateMic();
 
 // 테스트/디버그용
-window.kitchen = { runCommand, state: () => state };
+window.kitchen = { runCommand, handleUtterance, stripWake, voiceDiag, state: () => state };
