@@ -46,7 +46,7 @@ function defaultState() {
     shopping: ['우유', '대파', '두부', '계란'].map((name) => ({ id: uid(), name, checked: false, checkedAt: 0 })),
     recipes: SEED_RECIPES.map((r) => ({ id: uid(), favorite: false, lastUsed: 0, ...r })),
     session: { items: [], focus: 0 },
-    settings: { wakeWord: true, wakeName: '요리야', tts: true, keepAwake: true },
+    settings: { wakeWord: true, wakeName: '대지야', tts: true, keepAwake: true },
     view: 'home',
     deletedShared: [], // PC에서 등록한 레시피 중 태블릿에서 지운 것 (다시 받지 않음)
   };
@@ -55,6 +55,8 @@ function defaultState() {
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY));
+    // 예전 기본 호출어를 그대로 쓰던 태블릿은 새 기본값으로 바꾼다 (직접 바꾼 호출어는 유지)
+    if (s?.settings?.wakeName === '요리야') s.settings.wakeName = '대지야';
     if (s && s.recipes) return { ...defaultState(), ...s, settings: { ...defaultState().settings, ...s.settings } };
   } catch (_) {}
   return defaultState();
@@ -191,7 +193,7 @@ function renderHome() {
         <span class="box"></span><span class="name">${esc(i.name)}</span>
         <button class="del" data-del="${i.id}" aria-label="삭제">✕</button>
       </div>`).join('')}</div>`
-      : `<div class="empty">살 것이 없어요. "요리야, 우유 추가해줘"라고 말해보세요.</div>`}
+      : `<div class="empty">살 것이 없어요. "대지야, 우유 추가해줘"라고 말해보세요.</div>`}
     ${done.length ? `
       <div class="section-title">최근에 산 것 · 누르면 다시 추가 <button class="link" id="clearDone">기록 지우기</button></div>
       <div class="chips">${done.map((i) => `<button class="chip" data-uncheck="${i.id}">${esc(i.name)}</button>`).join('')}</div>` : ''}
@@ -539,7 +541,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, wantListen = false, listening = false, awakeUntil = 0, restartTimer;
 
 function wakeRegex() {
-  const w = nospace(state.settings.wakeName || '요리야');
+  const w = nospace(state.settings.wakeName || '대지야');
   return new RegExp(w.split('').map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'));
 }
 
@@ -690,7 +692,7 @@ function openSettings() {
 }
 $('#settingsDlg').addEventListener('close', () => {
   const f = $('#settingsForm');
-  Object.assign(state.settings, { wakeWord: f.wakeWord.checked, wakeName: f.wakeName.value.trim() || '요리야', tts: f.tts.checked, keepAwake: f.keepAwake.checked });
+  Object.assign(state.settings, { wakeWord: f.wakeWord.checked, wakeName: f.wakeName.value.trim() || '대지야', tts: f.tts.checked, keepAwake: f.keepAwake.checked });
   save(); updateMic();
   if (state.settings.keepAwake) requestWakeLock(); else wakeLock?.release();
 });

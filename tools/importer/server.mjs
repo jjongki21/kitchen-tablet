@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, ApiError } from '@google/genai';
+import { GoogleGenAI, ApiError, ThinkingLevel } from '@google/genai';
 import { z } from 'zod';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -29,7 +29,11 @@ if (fs.existsSync(envFile)) {
   }
 }
 
-const MODEL = process.env.RECIPE_MODEL || 'gemini-flash-latest';
+// 앞에서부터 시도하고, 모델이 없거나(404) 무료 사용량을 다 쓰면(429) 다음 모델로 넘어간다.
+// RECIPE_MODEL에 쉼표로 여러 개를 적으면 그 순서를 쓴다.
+const MODELS = (process.env.RECIPE_MODEL || 'gemini-3.8-flash,gemini-3.7-flash,gemini-3.6-flash,gemini-2.5-flash')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+const MODEL = MODELS.join(' → ');
 const API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
 const ai = API_KEY ? new GoogleGenAI({ apiKey: API_KEY }) : null;
 
@@ -126,27 +130,56 @@ async function organize({ url, text }) {
 
   if (!ai) throw new UserError('Gemini API 키가 설정되지 않았어요. tools\\importer\\.env 파일에 GEMINI_API_KEY를 넣어 주세요.');
 
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: `${material}\n\n위 자료에서 레시피를 정리해 주세요.`,
+  let result, usedModel;
+  for (const [i, model] of MODELS.entries()) {
+    try {
+      result = await generate(model, `${material}\n\n위 자료에서 레시피를 정리해 주세요.`);
+      usedModel = model;
+      break;
+    } catch (e) {
+      const last = i === MODELS.length - 1;
+      if (!last && e instanceof ApiError && (e.status === 404 || e.status === 429)) {
+        console.log(`${model}: ${e.status === 404 ? '모델 없음' : '무료 사용량 초과'} → 다음 모델로`);
+        continue;
+      }
+      throw e;
+    }
+  }
+  console.log(`정리 완료 (${usedModel})`);
+
+  if (result.blockReason) throw new UserError(`Gemini가 이 페이지 처리를 거절했어요 (${result.blockReason}). 다른 페이지로 시도해 주세요.`);
+  if (result.finish === 'MAX_TOKENS') throw new UserError('레시피가 너무 길어서 정리하다 끊겼어요. 레시피 부분만 붙여넣어 주세요.');
+  if (result.finish && result.finish !== 'STOP') throw new UserError(`Gemini가 응답을 마치지 못했어요 (${result.finish}). 다시 시도해 주세요.`);
+
+  let parsed;
+  try { parsed = RecipeSchema.safeParse(JSON.parse(result.text)); } catch { parsed = { success: false }; }
+  if (!parsed.success) throw new UserError('Gemini의 응답을 읽지 못했어요. 다시 시도해 주세요.');
+  const recipe = parsed.data;
+  if (!recipe.found || !recipe.steps.length) throw new UserError('이 페이지에서 레시피를 찾지 못했어요.');
+  return { ...recipe, source: url || '', model: usedModel };
+}
+
+/** 스트리밍으로 받아 합친다. 오래 생각하는 동안 연결이 끊기는 것을 막는다. */
+async function generate(model, contents) {
+  // 레시피 정리는 깊은 추론이 필요 없어서 생각을 줄여 빠르게 받는다
+  const thinkingConfig = /^gemini-2\./.test(model) ? { thinkingBudget: 0 } : { thinkingLevel: ThinkingLevel.LOW };
+  const stream = await ai.models.generateContentStream({
+    model,
+    contents,
     config: {
       systemInstruction: SYSTEM,
       responseMimeType: 'application/json',
       responseJsonSchema: RECIPE_JSON_SCHEMA,
+      thinkingConfig,
     },
   });
-
-  if (response.promptFeedback?.blockReason) throw new UserError(`Gemini가 이 페이지 처리를 거절했어요 (${response.promptFeedback.blockReason}). 다른 페이지로 시도해 주세요.`);
-  const finish = response.candidates?.[0]?.finishReason;
-  if (finish === 'MAX_TOKENS') throw new UserError('레시피가 너무 길어서 정리하다 끊겼어요. 레시피 부분만 붙여넣어 주세요.');
-  if (finish && finish !== 'STOP') throw new UserError(`Gemini가 응답을 마치지 못했어요 (${finish}). 다시 시도해 주세요.`);
-
-  let parsed;
-  try { parsed = RecipeSchema.safeParse(JSON.parse(response.text ?? '')); } catch { parsed = { success: false }; }
-  if (!parsed.success) throw new UserError('Gemini의 응답을 읽지 못했어요. 다시 시도해 주세요.');
-  const recipe = parsed.data;
-  if (!recipe.found || !recipe.steps.length) throw new UserError('이 페이지에서 레시피를 찾지 못했어요.');
-  return { ...recipe, source: url || '' };
+  let text = '', finish, blockReason;
+  for await (const chunk of stream) {
+    text += chunk.text ?? '';
+    finish = chunk.candidates?.[0]?.finishReason ?? finish;
+    blockReason = chunk.promptFeedback?.blockReason ?? blockReason;
+  }
+  return { text, finish, blockReason };
 }
 
 /* ---------------- 저장 / 올리기 ---------------- */
@@ -229,7 +262,7 @@ function apiErrorMessage(e) {
         ? [401, 'Gemini API 키가 올바르지 않아요. .env의 GEMINI_API_KEY를 확인해 주세요.']
         : [400, `Gemini API 요청 오류: ${e.message}`];
       case 401: case 403: return [401, 'Gemini API 키가 올바르지 않거나 권한이 없어요. .env의 GEMINI_API_KEY를 확인해 주세요.'];
-      case 404: return [404, `'${MODEL}' 모델을 찾지 못했어요. .env의 RECIPE_MODEL을 확인해 주세요.`];
+      case 404: return [404, `쓸 수 있는 모델을 찾지 못했어요 (${MODEL}). .env의 RECIPE_MODEL을 확인해 주세요.`];
       case 429: return [429, '무료 사용량을 다 썼어요. 잠시 뒤(하루 한도라면 내일) 다시 시도해 주세요.'];
       case 500: case 503: return [503, 'Gemini 서버가 바빠요. 잠시 후 다시 시도해 주세요.'];
       default: return [502, `Gemini API 오류 (${e.status}): ${e.message}`];
