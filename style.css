@@ -45,6 +45,7 @@ input, textarea { font: inherit; color: inherit; }
 .nav { display: flex; gap: 6px; }
 .nav button { padding: 12px 20px; border-radius: 14px; color: #cfc4b8; font-weight: 600; }
 .nav button.active { background: #f6f1ea; color: var(--ink); }
+.badge[hidden] { display: none; }
 .badge { display: inline-block; min-width: 26px; padding: 0 7px; border-radius: 13px; background: var(--accent); color: #fff; font-size: .75rem; line-height: 26px; text-align: center; }
 .clock { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 1.1rem; min-width: 70px; text-align: right; }
 .icon-btn { font-size: 1.4rem; width: 52px; height: 52px; border-radius: 14px; }
@@ -83,7 +84,7 @@ h1 small { font-weight: 500; color: var(--muted); font-size: .9rem; margin-left:
 .recipe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; padding-bottom: 110px; }
 .recipe-card {
   background: var(--card); border: 3px solid var(--line); border-radius: var(--radius);
-  padding: 18px; text-align: left; display: flex; flex-direction: column; gap: 8px; min-height: 170px; position: relative;
+  padding: 18px 18px 52px; text-align: left; display: flex; flex-direction: column; gap: 8px; min-height: 170px; position: relative;
 }
 .recipe-card h3 { margin: 0; font-size: 1.25rem; padding-right: 70px; }
 .recipe-card .meta { color: var(--muted); font-size: .8rem; }
