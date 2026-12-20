@@ -13,7 +13,9 @@ const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩';
 /* ---------------- 저장 ---------------- */
 const STORE_KEY = 'kitchen-tablet-v1';
 
-const SEED_RECIPES = [
+// 예전에 앱에 기본으로 들어 있던 레시피. 이제는 넣지 않고, 이미 쓰던 기기에서
+// 사용자가 손대지 않은(내용이 그대로인) 것만 찾아 지우는 데 쓴다.
+const OLD_SEED_RECIPES = [
   {
     title: '김치찌개', favorite: true,
     ingredients: ['신김치 2컵', '돼지고기 200g', '두부 반 모', '대파 1대', '양파 반 개', '고춧가루 1큰술', '다진 마늘 1큰술'],
@@ -64,13 +66,27 @@ function allCategories() {
 
 function defaultState() {
   return {
-    shopping: ['우유', '대파', '두부', '계란'].map((name) => ({ id: uid(), name, checked: false, checkedAt: 0 })),
-    recipes: SEED_RECIPES.map((r) => ({ id: uid(), favorite: false, lastUsed: 0, category: guessCategory(r.title), ...r })),
+    shopping: [],
+    recipes: [],
     session: { items: [], focus: 0 },
     settings: { wakeWord: true, wakeName: '요리야', tts: true, keepAwake: true },
     view: 'home',
     deletedShared: [], // PC에서 등록한 레시피 중 태블릿에서 지운 것 (다시 받지 않음)
   };
+}
+
+/** 예전 기본 레시피 중 고치지 않은 것만 한 번 지운다 (사용자가 고친 것은 남긴다) */
+function removeOldSeeds(s) {
+  if (s.oldSeedsRemoved) return;
+  const key = (r) => [r.title, ...(r.ingredients || []), '|', ...(r.steps || [])].join('\n');
+  const seeds = new Set(OLD_SEED_RECIPES.map(key));
+  const gone = new Set(s.recipes.filter((r) => !r.shared && seeds.has(key(r))).map((r) => r.id));
+  s.recipes = s.recipes.filter((r) => !gone.has(r.id));
+  if (s.session?.items) {
+    s.session.items = s.session.items.filter((i) => !gone.has(i.rid));
+    s.session.focus = Math.min(s.session.focus || 0, Math.max(0, s.session.items.length - 1));
+  }
+  s.oldSeedsRemoved = true;
 }
 
 function load() {
@@ -79,6 +95,7 @@ function load() {
     if (s && s.recipes) {
       // 분류가 생기기 전에 저장된 레시피는 이름으로 분류를 붙여 준다
       s.recipes.forEach((r) => { if (!r.category) r.category = guessCategory(r.title); });
+      removeOldSeeds(s);
       return { ...defaultState(), ...s, settings: { ...defaultState().settings, ...s.settings } };
     }
   } catch (_) {}
@@ -250,6 +267,13 @@ function renderLibrary() {
           <button class="edit" data-edit="${r.id}" aria-label="편집">✎</button>
         </div>`;
   const newCard = `<button class="recipe-card new" data-edit="new">＋ 새 레시피</button>`;
+  if (!sorted.length) {
+    $('#view-library').innerHTML = `
+      <h1>무엇을 만들까요?</h1>
+      <div class="empty">아직 레시피가 없어요. PC의 "레시피 등록"으로 넣거나, 아래 버튼으로 직접 만들어 보세요.</div>
+      <div class="recipe-grid" style="margin-top:14px">${newCard}</div>`;
+    return;
+  }
   let body;
   if (libCat === 'all') {
     // 전체: 분류마다 제목을 달고 나눠 보여준다
