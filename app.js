@@ -48,6 +48,7 @@ function defaultState() {
     session: { items: [], focus: 0 },
     settings: { wakeWord: true, wakeName: '요리야', tts: true, keepAwake: true },
     view: 'home',
+    deletedShared: [], // PC에서 등록한 레시피 중 태블릿에서 지운 것 (다시 받지 않음)
   };
 }
 
@@ -212,7 +213,7 @@ function renderLibrary() {
         <div class="recipe-card ${selected.has(r.id) ? 'selected' : ''}" data-pick="${r.id}">
           <span class="sel-mark">${selected.has(r.id) ? '✓' : ''}</span>
           <h3>${r.favorite ? '★ ' : ''}${esc(r.title)}</h3>
-          <div class="meta">재료 ${r.ingredients.length}개 · ${r.steps.length}단계</div>
+          <div class="meta">재료 ${r.ingredients.length}개 · ${r.steps.length}단계${r.shared ? ' · PC에서 등록' : ''}</div>
           <div class="ing">${esc(r.ingredients.join(', '))}</div>
           ${inSession.has(r.id) ? '<div class="in-session">● 요리 중</div>' : ''}
           <button class="edit" data-edit="${r.id}">✎ 편집</button>
@@ -278,6 +279,7 @@ function openEditor(id) {
   $('#deleteRecipe').onclick = () => {
     if (!confirm(`'${r.title}' 레시피를 삭제할까요?`)) return;
     state.recipes = state.recipes.filter((x) => x.id !== id);
+    if (r.shared) state.deletedShared = [...(state.deletedShared || []), id];
     state.session.items = state.session.items.filter((i) => i.rid !== id);
     selected.delete(id);
     save(); $('#editorDlg').close(); render();
@@ -714,6 +716,38 @@ setInterval(tickClock, 10000); tickClock();
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => {};
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+/* ---------------- PC에서 등록한 레시피 받기 ---------------- */
+// PC의 레시피 등록 도구가 recipes.json에 넣고 올리면, 태블릿이 여기서 받아 합친다.
+// 이미 있는 레시피(태블릿에서 고친 것 포함)는 건드리지 않고, 새 레시피만 추가한다.
+async function syncShared() {
+  if (location.protocol === 'file:') return;
+  try {
+    const res = await fetch('recipes.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const have = new Set(state.recipes.map((r) => r.id));
+    const deleted = new Set(state.deletedShared || []);
+    const added = [];
+    for (const r of data.recipes || []) {
+      if (!r.id || have.has(r.id) || deleted.has(r.id) || !r.title) continue;
+      state.recipes.push({
+        id: r.id, title: String(r.title),
+        ingredients: (r.ingredients || []).map(String), steps: (r.steps || []).map(String),
+        favorite: false, lastUsed: 0, shared: true, source: r.source || '',
+      });
+      added.push(r.title);
+    }
+    if (added.length) {
+      save();
+      if (state.view === 'library') renderLibrary();
+      toast(`📥 새 레시피: ${added.join(', ')}`, 4000);
+    }
+  } catch (_) { /* 오프라인이면 다음에 */ }
+}
+syncShared();
+setInterval(syncShared, 5 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncShared(); });
 
 if (!['home', 'library', 'session'].includes(state.view)) state.view = 'home';
 render(); updateMic();

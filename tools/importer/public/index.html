@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>레시피 등록</title>
+<style>
+  :root { --bg:#f6f1ea; --card:#fffdf9; --ink:#2b2520; --muted:#8a7f74; --line:#e6ddd1; --accent:#e8602c; --soft:#fde6dc; --ok:#3f8f5a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Pretendard","Noto Sans KR",system-ui,sans-serif; background: var(--bg); color: var(--ink); }
+  header { background: var(--ink); color: #f6f1ea; padding: 16px 28px; display: flex; align-items: center; gap: 16px; }
+  header h1 { margin: 0; font-size: 1.25rem; }
+  header .status { margin-left: auto; font-size: .85rem; color: #cfc4b8; }
+  header .status.bad { color: #ffb199; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 28px 60px; display: grid; grid-template-columns: 1.3fr 1fr; gap: 24px; align-items: start; }
+  .card { background: var(--card); border: 2px solid var(--line); border-radius: 18px; padding: 22px; }
+  h2 { margin: 0 0 14px; font-size: 1.1rem; }
+  label { display: block; font-weight: 700; font-size: .9rem; margin: 14px 0 6px; }
+  label small { font-weight: 500; color: var(--muted); }
+  input, textarea { width: 100%; font: inherit; padding: 12px 14px; border: 2px solid var(--line); border-radius: 12px; background: #fff; outline: none; }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  textarea { resize: vertical; line-height: 1.5; }
+  .row { display: flex; gap: 10px; }
+  .row input { flex: 1; }
+  button { font: inherit; border: 0; border-radius: 12px; padding: 12px 20px; font-weight: 700; cursor: pointer; background: #efe7dc; color: var(--ink); }
+  button.primary { background: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .or { text-align: center; color: var(--muted); font-size: .85rem; margin: 14px 0 0; }
+  .two { display: grid; grid-template-columns: 1fr 1.4fr; gap: 14px; }
+  .msg { margin-top: 14px; padding: 12px 14px; border-radius: 12px; font-size: .9rem; display: none; }
+  .msg.show { display: block; }
+  .msg.err { background: #fde2dd; color: #a2321f; }
+  .msg.ok { background: #e2f1e6; color: var(--ok); }
+  .msg.info { background: var(--soft); color: #a8471f; }
+  .actions { display: flex; gap: 10px; margin-top: 16px; justify-content: flex-end; }
+  #editor { display: none; }
+  #editor.show { display: block; margin-top: 22px; border-top: 2px dashed var(--line); padding-top: 6px; }
+  .note { color: var(--muted); font-size: .85rem; margin-top: 8px; }
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list li { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  ul.list li:last-child { border-bottom: 0; }
+  ul.list .t { flex: 1; min-width: 0; }
+  ul.list .t b { display: block; }
+  ul.list .t small { color: var(--muted); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul.list button { padding: 6px 12px; font-size: .8rem; font-weight: 600; }
+  .empty { color: var(--muted); font-size: .9rem; }
+  .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: s .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } .two { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🍳 레시피 등록</h1>
+  <span>레시피 페이지 주소를 넣으면 Claude가 정리해서 주방 태블릿에 보내요</span>
+  <span id="status" class="status"></span>
+</header>
+<main>
+  <section class="card">
+    <h2>1. 레시피 가져오기</h2>
+    <label for="url">레시피 페이지 주소</label>
+    <div class="row">
+      <input id="url" type="url" placeholder="https://..." autocomplete="off">
+      <button id="fetchBtn" class="primary">정리하기</button>
+    </div>
+    <p class="or">또는 페이지를 열 수 없을 때는 레시피 글을 복사해서 붙여넣으세요</p>
+    <textarea id="pasted" rows="4" placeholder="레시피 글 붙여넣기 (주소 대신 쓰여요)"></textarea>
+    <div id="msg" class="msg"></div>
+
+    <div id="editor">
+      <h2 style="margin-top:14px">2. 확인하고 고치기</h2>
+      <label>요리 이름 <input id="title"></label>
+      <div class="two">
+        <label>재료 <small>(한 줄에 하나)</small><textarea id="ingredients" rows="12"></textarea></label>
+        <label>조리 단계 <small>(한 줄에 하나 · "5분"이 있으면 태블릿에 타이머가 생겨요)</small><textarea id="steps" rows="12"></textarea></label>
+      </div>
+      <div id="note" class="note"></div>
+      <div class="actions">
+        <button id="cancelBtn">취소</button>
+        <button id="saveBtn" class="primary">태블릿에 등록</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>PC에서 등록한 레시피</h2>
+    <ul id="list" class="list"></ul>
+    <p class="note">등록하면 GitHub에 올라가고, 태블릿 앱을 열 때(또는 5분마다) 새 레시피가 추가돼요. 여기서 지워도 태블릿에 이미 들어간 레시피는 남아 있어요.</p>
+  </section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+let source = '';
+
+function msg(text, kind = 'info', spinning = false) {
+  const m = $('#msg');
+  m.className = 'msg show ' + kind;
+  m.innerHTML = (spinning ? '<span class="spin"></span>' : '') + esc(text);
+}
+function clearMsg() { $('#msg').className = 'msg'; }
+
+async function api(path, body) {
+  const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const data = await res.json().catch(() => ({ error: '서버 응답을 읽지 못했어요.' }));
+  if (!res.ok) throw new Error(data.error || '오류가 났어요.');
+  return data;
+}
+
+async function loadStatus() {
+  try {
+    const s = await api('/api/status');
+    const el = $('#status');
+    el.textContent = s.hasKey ? `Claude 연결됨 · ${s.model}` : 'API 키 없음 (.env 확인)';
+    el.classList.toggle('bad', !s.hasKey);
+  } catch (_) {}
+}
+
+async function loadList() {
+  const data = await api('/api/recipes');
+  const list = [...data.recipes].reverse();
+  $('#list').innerHTML = list.length ? list.map((r) => `
+    <li><span class="t"><b>${esc(r.title)}</b><small>${esc(r.source || '붙여넣은 글')} · ${r.steps.length}단계</small></span>
+    <button data-del="${esc(r.id)}">삭제</button></li>`).join('') : '<li class="empty">아직 없어요.</li>';
+}
+
+$('#fetchBtn').addEventListener('click', async () => {
+  const url = $('#url').value.trim(), text = $('#pasted').value.trim();
+  if (!url && !text) return msg('주소를 넣거나 레시피 글을 붙여넣어 주세요.', 'err');
+  $('#fetchBtn').disabled = true;
+  $('#editor').classList.remove('show');
+  msg(text ? '붙여넣은 글을 정리하는 중이에요…' : '페이지를 읽고 Claude가 정리하는 중이에요… (30초쯤 걸려요)', 'info', true);
+  try {
+    const r = await api('/api/organize', text ? { text, url } : { url });
+    source = r.source || url;
+    $('#title').value = r.title;
+    $('#ingredients').value = r.ingredients.join('\n');
+    $('#steps').value = r.steps.join('\n');
+    $('#note').textContent = [r.servings && `분량: ${r.servings}`, r.note].filter(Boolean).join(' · ');
+    $('#editor').classList.add('show');
+    msg('정리했어요. 내용을 확인하고 고친 뒤 등록하세요.', 'ok');
+  } catch (e) {
+    msg(e.message, 'err');
+  } finally {
+    $('#fetchBtn').disabled = false;
+  }
+});
+
+$('#cancelBtn').addEventListener('click', () => { $('#editor').classList.remove('show'); clearMsg(); });
+
+$('#saveBtn').addEventListener('click', async () => {
+  const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
+  const body = { title: $('#title').value.trim(), ingredients: lines($('#ingredients').value), steps: lines($('#steps').value), source };
+  if (!body.title || !body.steps.length) return msg('요리 이름과 조리 단계가 필요해요.', 'err');
+  $('#saveBtn').disabled = true;
+  msg('저장하고 GitHub에 올리는 중이에요…', 'info', true);
+  try {
+    const r = await api('/api/save', body);
+    msg(r.pushed ? `'${r.recipe.title}'을(를) 등록했어요. 1~2분 뒤 태블릿 앱을 다시 열면 보여요.` : (r.note || '저장했어요.'), r.pushed ? 'ok' : 'err');
+    $('#editor').classList.remove('show');
+    $('#url').value = ''; $('#pasted').value = '';
+    loadList();
+  } catch (e) {
+    msg(e.message, 'err');
+  } finally {
+    $('#saveBtn').disabled = false;
+  }
+});
+
+$('#list').addEventListener('click', async (e) => {
+  const id = e.target.closest('[data-del]')?.dataset.del;
+  if (!id || !confirm('이 레시피를 목록에서 지울까요?')) return;
+  try { const r = await api('/api/delete', { id }); if (r.note) msg(r.note, 'err'); loadList(); }
+  catch (err) { msg(err.message, 'err'); }
+});
+
+$('#url').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#fetchBtn').click(); });
+loadStatus(); loadList();
+</script>
+</body>
+</html>
