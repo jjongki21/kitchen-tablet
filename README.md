@@ -31,8 +31,15 @@
 
 음성 인식(마이크)은 **HTTPS 주소나 localhost**에서만 동작해요. PC의 `http://192.168.x.x:8080` 같은 주소로 열면 화면은 보이지만 마이크가 막혀요.
 
-### 방법 1: 무료 호스팅에 올리기 (추천, 계속 쓸 때)
-이 폴더를 GitHub Pages, Netlify, Cloudflare Pages 같은 곳에 올리면 HTTPS 주소가 생겨요. 태블릿 Chrome에서 그 주소를 열고 메뉴 → **홈 화면에 추가**를 누르세요.
+### 방법 1: GitHub Pages (지금 쓰는 방법)
+주소: **https://jjongki21.github.io/kitchen-tablet/**
+
+태블릿 Chrome에서 이 주소를 열고 메뉴(⋮) → **홈 화면에 추가**(또는 "앱 설치")를 누르세요.
+
+수정한 내용을 올릴 때는 `sw.js`의 `CACHE` 버전을 하나 올린 뒤 아래를 실행하세요. 1~2분 뒤 태블릿에서 앱을 다시 열면 반영돼요.
+```powershell
+git add -A; git commit -m "수정 내용"; git push
+```
 
 ### 방법 2: USB로 연결해서 테스트
 1. 태블릿에서 개발자 옵션 → USB 디버깅을 켜고 PC에 연결해요.
