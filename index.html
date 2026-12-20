@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#2b2520">
+  <title>주방 태블릿</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <button id="micBtn" class="mic" aria-label="음성 인식 켜기/끄기">
+      <span class="mic-dot"></span><span id="micLabel">음성 꺼짐</span>
+    </button>
+    <div id="heard" class="heard"></div>
+    <nav class="nav">
+      <button data-view="home">🛒 장보기</button>
+      <button data-view="cook">🍳 요리 <span id="sessionBadge" class="badge" hidden></span></button>
+    </nav>
+    <div id="clock" class="clock"></div>
+    <button id="settingsBtn" class="icon-btn" aria-label="설정">⚙</button>
+  </header>
+
+  <main>
+    <section id="view-home" class="view"></section>
+    <section id="view-library" class="view"></section>
+    <section id="view-session" class="view"></section>
+  </main>
+
+  <!-- 레시피 편집 -->
+  <dialog id="editorDlg">
+    <form method="dialog" id="editorForm">
+      <h2 id="editorTitle">레시피</h2>
+      <label>요리 이름 <input name="title" required></label>
+      <div class="two">
+        <label>재료 <small>(한 줄에 하나)</small><textarea name="ingredients" rows="10"></textarea></label>
+        <label>조리 단계 <small>(한 줄에 하나 · "5분"처럼 쓰면 타이머가 생겨요)</small><textarea name="steps" rows="10"></textarea></label>
+      </div>
+      <label class="check"><input type="checkbox" name="favorite"> 즐겨찾기</label>
+      <div class="dlg-actions">
+        <button type="button" id="deleteRecipe" class="danger">삭제</button>
+        <span class="spacer"></span>
+        <button value="cancel" formnovalidate>취소</button>
+        <button value="save" class="primary">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 재료 확인 -->
+  <dialog id="prepDlg">
+    <form method="dialog">
+      <h2>재료 확인</h2>
+      <p class="hint">없는 재료를 눌러 표시하면 장보기 목록에 추가돼요.</p>
+      <div id="prepList" class="prep-list"></div>
+      <div class="dlg-actions">
+        <button value="cancel">취소</button>
+        <span class="spacer"></span>
+        <button value="start" class="primary" id="prepStart">요리 시작</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 설정 -->
+  <dialog id="settingsDlg">
+    <form method="dialog" id="settingsForm">
+      <h2>설정</h2>
+      <label class="check"><input type="checkbox" name="wakeWord"> 호출어를 말해야 명령을 받아요</label>
+      <label>호출어 <input name="wakeName"></label>
+      <label class="check"><input type="checkbox" name="tts"> 음성으로 읽어주기</label>
+      <label class="check"><input type="checkbox" name="keepAwake"> 화면 항상 켜두기</label>
+      <label>명령 테스트 <small>(말 대신 입력해서 확인)</small>
+        <div class="row"><input id="cmdTest" placeholder="예: 계란말이 다음"><button type="button" id="cmdTestBtn">실행</button></div>
+      </label>
+      <details>
+        <summary>음성 명령 목록</summary>
+        <ul class="help">
+          <li><b>어디서나</b> "우유랑 대파 추가해줘" · "우유 샀어" · "장보기 화면" · "요리 화면"</li>
+          <li><b>요리 시작</b> "김치찌개랑 계란말이 하자" · "제육볶음 추가"</li>
+          <li><b>요리 중</b> "다음" · "이전" · "다시 읽어줘" · "재료 뭐야" · "계란말이 다음" · "두 번째 다음" · "오른쪽" · "왼쪽"</li>
+          <li><b>타이머</b> "타이머 5분" · "타이머 시작" · "타이머 얼마 남았어" · "타이머 취소"</li>
+        </ul>
+      </details>
+      <div class="dlg-actions">
+        <button type="button" id="resetData" class="danger">데이터 초기화</button>
+        <span class="spacer"></span>
+        <button value="save" class="primary">닫기</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

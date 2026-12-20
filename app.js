@@ -1,0 +1,722 @@
+'use strict';
+/* =========================================================
+   주방 태블릿 — 장보기 목록 + 요리(레시피 고르기 · 여러 요리 동시 진행) + 음성 조작
+   ========================================================= */
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Math.random().toString(36).slice(2, 10);
+const nospace = (s) => s.replace(/\s+/g, '');
+const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩';
+
+/* ---------------- 저장 ---------------- */
+const STORE_KEY = 'kitchen-tablet-v1';
+
+const SEED_RECIPES = [
+  {
+    title: '김치찌개', favorite: true,
+    ingredients: ['신김치 2컵', '돼지고기 200g', '두부 반 모', '대파 1대', '양파 반 개', '고춧가루 1큰술', '다진 마늘 1큰술'],
+    steps: ['김치와 돼지고기를 한입 크기로 썬다', '냄비에 기름을 두르고 돼지고기를 볶는다', '김치를 넣고 3분 더 볶는다', '물 3컵을 붓고 센 불에서 끓인다', '고춧가루와 다진 마늘을 넣고 중불에서 10분 끓인다', '두부와 양파를 넣고 5분 더 끓인다', '대파를 넣고 불을 끈다'],
+  },
+  {
+    title: '계란말이', favorite: true,
+    ingredients: ['계란 4개', '대파 약간', '당근 약간', '소금 약간', '식용유'],
+    steps: ['계란을 풀고 소금으로 간한다', '대파와 당근을 잘게 다져 계란물에 섞는다', '팬을 약불로 1분 예열하고 기름을 얇게 두른다', '계란물을 1/3 붓고 반쯤 익으면 돌돌 만다', '남은 계란물을 나눠 부으며 반복한다', '도마에 올려 2분 식힌 뒤 썬다'],
+  },
+  {
+    title: '된장찌개',
+    ingredients: ['된장 2큰술', '애호박 1/3개', '두부 반 모', '감자 1개', '양파 반 개', '청양고추 1개', '멸치 육수 3컵'],
+    steps: ['감자, 애호박, 양파, 두부를 깍둑 썬다', '육수에 된장을 풀고 끓인다', '감자를 넣고 5분 끓인다', '애호박과 양파를 넣고 3분 끓인다', '두부와 청양고추를 넣고 2분 더 끓인다'],
+  },
+  {
+    title: '제육볶음',
+    ingredients: ['돼지 앞다리살 400g', '양파 1개', '대파 1대', '고추장 2큰술', '고춧가루 1큰술', '간장 1큰술', '설탕 1큰술', '다진 마늘 1큰술'],
+    steps: ['양념 재료를 모두 섞는다', '고기에 양념을 버무려 10분 재운다', '양파와 대파를 썬다', '센 불에 고기를 5분 볶는다', '채소를 넣고 3분 더 볶는다', '참기름을 두르고 마무리한다'],
+  },
+  {
+    title: '흰쌀밥',
+    ingredients: ['쌀 2컵', '물 2컵'],
+    steps: ['쌀을 물이 맑아질 때까지 3번 씻는다', '30분 불린다', '물을 맞추고 취사 버튼을 누른다', '취사가 끝나면 10분 뜸 들인 뒤 섞는다'],
+  },
+];
+
+function defaultState() {
+  return {
+    shopping: ['우유', '대파', '두부', '계란'].map((name) => ({ id: uid(), name, checked: false, checkedAt: 0 })),
+    recipes: SEED_RECIPES.map((r) => ({ id: uid(), favorite: false, lastUsed: 0, ...r })),
+    session: { items: [], focus: 0 },
+    settings: { wakeWord: true, wakeName: '요리야', tts: true, keepAwake: true },
+    view: 'home',
+  };
+}
+
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (s && s.recipes) return { ...defaultState(), ...s, settings: { ...defaultState().settings, ...s.settings } };
+  } catch (_) {}
+  return defaultState();
+}
+let state = load();
+const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
+const recipeById = (id) => state.recipes.find((r) => r.id === id);
+
+/* ---------------- 시간 파싱 ---------------- */
+const NATIVE = { 열다섯: 15, 스무: 20, 서른: 30, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 한: 1, 두: 2, 세: 3, 네: 4, 열: 10 };
+function koNum(s) {
+  if (/^\d+$/.test(s)) return +s;
+  if (NATIVE[s] != null) return NATIVE[s];
+  const d = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 칠: 7, 팔: 8, 구: 9 };
+  let total = 0, cur = 0;
+  for (const ch of s) {
+    if (ch === '십') { total += (cur || 1) * 10; cur = 0; } else cur = d[ch] || 0;
+  }
+  return total + cur;
+}
+const NUM_RE = '(\\d+|열다섯|스무|서른|다섯|여섯|일곱|여덟|아홉|[한두세네열]|[일이삼사오육칠팔구십]+)';
+/** "5분", "1분 30초", "삼 분 반" → 초. digitsOnly=true면 숫자만 인정(레시피 본문용). */
+function parseDuration(text, digitsOnly = false) {
+  const n = nospace(text);
+  const num = digitsOnly ? '(\\d+)' : NUM_RE;
+  let sec = 0, found = false, m;
+  if ((m = n.match(new RegExp(num + '시간')))) { sec += koNum(m[1]) * 3600; found = true; }
+  if ((m = n.match(new RegExp(num + '분(반)?')))) { sec += koNum(m[1]) * 60 + (m[2] ? 30 : 0); found = true; }
+  if ((m = n.match(new RegExp(num + '초')))) { sec += koNum(m[1]); found = true; }
+  return found && sec > 0 ? sec : 0;
+}
+const stepTimer = (text) => parseDuration(text, true);
+const fmt = (sec) => {
+  sec = Math.max(0, Math.ceil(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+};
+const fmtKo = (sec) => {
+  sec = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return [m ? m + '분' : '', s ? s + '초' : ''].filter(Boolean).join(' ') || '0초';
+};
+
+/* ---------------- 알림음 / 읽어주기 ---------------- */
+let audioCtx = null;
+function beep(freq = 880, dur = 0.15, times = 1) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    for (let i = 0; i < times; i++) {
+      const t = audioCtx.currentTime + i * (dur + 0.12);
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = freq; o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.4, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.start(t); o.stop(t + dur + 0.02);
+    }
+  } catch (_) {}
+}
+
+let speaking = false;
+function speak(text) {
+  if (!state.settings.tts || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'ko-KR'; u.rate = 1.0;
+  const ko = speechSynthesis.getVoices().find((v) => v.lang.startsWith('ko'));
+  if (ko) u.voice = ko;
+  speaking = true; pauseRecognition();
+  const done = () => { speaking = false; updateMic(); resumeRecognition(); };
+  u.onend = done; u.onerror = done;
+  updateMic();
+  speechSynthesis.speak(u);
+}
+
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+
+/* ---------------- 화면 전환 ---------------- */
+function go(view) {
+  if (view === 'cook') view = state.session.items.length ? 'session' : 'library';
+  state.view = view; save(); render();
+  return true;
+}
+
+function render() {
+  for (const v of ['home', 'library', 'session']) $('#view-' + v).classList.toggle('active', state.view === v);
+  const tab = state.view === 'home' ? 'home' : 'cook';
+  $$('.nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === tab));
+  const n = state.session.items.length;
+  $('#sessionBadge').hidden = !n; $('#sessionBadge').textContent = n;
+  if (state.view === 'home') renderHome();
+  if (state.view === 'library') renderLibrary();
+  if (state.view === 'session') renderSession();
+}
+
+/* ---------------- 장보기 ---------------- */
+function addShopping(names) {
+  const added = [];
+  for (let name of names) {
+    name = name.trim();
+    if (!name) continue;
+    const ex = state.shopping.find((i) => nospace(i.name) === nospace(name));
+    if (ex) { if (ex.checked) { ex.checked = false; added.push(ex.name); } continue; }
+    state.shopping.push({ id: uid(), name, checked: false, checkedAt: 0 });
+    added.push(name);
+  }
+  save(); render();
+  return added;
+}
+function setChecked(id, checked) {
+  const it = state.shopping.find((i) => i.id === id);
+  if (!it) return;
+  it.checked = checked; it.checkedAt = checked ? Date.now() : 0;
+  save(); render();
+}
+
+function renderHome() {
+  const todo = state.shopping.filter((i) => !i.checked);
+  const done = state.shopping.filter((i) => i.checked).sort((a, b) => b.checkedAt - a.checkedAt).slice(0, 16);
+  $('#view-home').innerHTML = `
+    <h1>사야 할 것 <small>${todo.length}개</small></h1>
+    <form class="add-row" id="addForm">
+      <input id="addInput" placeholder="직접 입력 (쉼표로 여러 개)" autocomplete="off">
+      <button class="primary">추가</button>
+    </form>
+    ${todo.length ? `<div class="shop-grid">${todo.map((i) => `
+      <div class="shop-item" data-check="${i.id}">
+        <span class="box"></span><span class="name">${esc(i.name)}</span>
+        <button class="del" data-del="${i.id}" aria-label="삭제">✕</button>
+      </div>`).join('')}</div>`
+      : `<div class="empty">살 것이 없어요. "요리야, 우유 추가해줘"라고 말해보세요.</div>`}
+    ${done.length ? `
+      <div class="section-title">최근에 산 것 · 누르면 다시 추가 <button class="link" id="clearDone">기록 지우기</button></div>
+      <div class="chips">${done.map((i) => `<button class="chip" data-uncheck="${i.id}">${esc(i.name)}</button>`).join('')}</div>` : ''}
+  `;
+}
+
+/* ---------------- 레시피 고르기 ---------------- */
+const selected = new Set();
+
+function renderLibrary() {
+  const inSession = new Set(state.session.items.map((i) => i.rid));
+  const list = [...state.recipes].sort((a, b) => (b.favorite - a.favorite) || (b.lastUsed - a.lastUsed) || a.title.localeCompare(b.title, 'ko'));
+  const n = state.session.items.length;
+  $('#view-library').innerHTML = `
+    <h1>무엇을 만들까요? <small>여러 개를 골라 함께 요리할 수 있어요</small></h1>
+    ${n ? `<button class="ghost" data-go="session" style="margin-bottom:16px">← 요리 중인 ${n}개로 돌아가기</button>` : ''}
+    <div class="recipe-grid">
+      ${list.map((r) => `
+        <div class="recipe-card ${selected.has(r.id) ? 'selected' : ''}" data-pick="${r.id}">
+          <span class="sel-mark">${selected.has(r.id) ? '✓' : ''}</span>
+          <h3>${r.favorite ? '★ ' : ''}${esc(r.title)}</h3>
+          <div class="meta">재료 ${r.ingredients.length}개 · ${r.steps.length}단계</div>
+          <div class="ing">${esc(r.ingredients.join(', '))}</div>
+          ${inSession.has(r.id) ? '<div class="in-session">● 요리 중</div>' : ''}
+          <button class="edit" data-edit="${r.id}">✎ 편집</button>
+        </div>`).join('')}
+      <button class="recipe-card new" data-edit="new">＋ 새 레시피</button>
+    </div>
+    ${selected.size ? `
+      <div class="select-bar">
+        <b>${selected.size}개 선택</b>
+        <button class="link" style="color:#cfc4b8" id="clearSel">선택 해제</button>
+        <span class="spacer"></span>
+        <button class="primary" id="openPrep">재료 확인하고 ${n ? '요리에 추가' : '요리 시작'}</button>
+      </div>` : ''}
+  `;
+}
+
+function startCooking(ids) {
+  let added = 0;
+  for (const rid of ids) {
+    if (state.session.items.some((i) => i.rid === rid)) continue;
+    state.session.items.push({ rid, step: 0, timerEnd: null, timerTotal: 0, alarm: false });
+    const r = recipeById(rid); if (r) r.lastUsed = Date.now();
+    added++;
+  }
+  if (added) state.session.focus = state.session.items.length - added;
+  selected.clear();
+  go('session');
+  return added;
+}
+
+function openPrep() {
+  const ids = [...selected];
+  const items = [];
+  for (const id of ids) {
+    const r = recipeById(id);
+    r.ingredients.forEach((ing) => items.push({ ing, from: r.title }));
+  }
+  $('#prepList').innerHTML = items.length
+    ? items.map((x, i) => `<button type="button" class="prep-item" data-i="${i}">${esc(x.ing)}<small>${esc(x.from)}</small></button>`).join('')
+    : '<div class="empty">등록된 재료가 없어요.</div>';
+  const dlg = $('#prepDlg');
+  dlg.onclose = () => {
+    if (dlg.returnValue !== 'start') return;
+    const missing = $$('.prep-item.missing', dlg).map((b) => ingredientName(items[+b.dataset.i].ing));
+    if (missing.length) { addShopping(missing); toast(`장보기에 ${missing.length}개 추가했어요`); }
+    startCooking(ids);
+  };
+  dlg.returnValue = '';
+  dlg.showModal();
+}
+/** "돼지고기 200g" → "돼지고기", "신김치 2컵" → "신김치" */
+function ingredientName(ing) {
+  return ing.replace(/\s*[\d½¼/.~]+.*$/, '').replace(/\s*(약간|조금|반\s*(개|모|대)?|한\s*줌)$/, '').trim() || ing;
+}
+
+/* ---------------- 레시피 편집 ---------------- */
+function openEditor(id) {
+  const r = id === 'new' ? { title: '', ingredients: [], steps: [], favorite: false } : recipeById(id);
+  const f = $('#editorForm');
+  f.title.value = r.title; f.ingredients.value = r.ingredients.join('\n'); f.steps.value = r.steps.join('\n'); f.favorite.checked = !!r.favorite;
+  $('#editorTitle').textContent = id === 'new' ? '새 레시피' : '레시피 편집';
+  $('#deleteRecipe').hidden = id === 'new';
+  $('#deleteRecipe').onclick = () => {
+    if (!confirm(`'${r.title}' 레시피를 삭제할까요?`)) return;
+    state.recipes = state.recipes.filter((x) => x.id !== id);
+    state.session.items = state.session.items.filter((i) => i.rid !== id);
+    selected.delete(id);
+    save(); $('#editorDlg').close(); render();
+  };
+  const dlg = $('#editorDlg');
+  dlg.onclose = () => {
+    if (dlg.returnValue !== 'save') return;
+    const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
+    const data = { title: f.title.value.trim(), ingredients: lines(f.ingredients.value), steps: lines(f.steps.value), favorite: f.favorite.checked };
+    if (!data.title) return;
+    if (id === 'new') state.recipes.push({ id: uid(), lastUsed: 0, ...data });
+    else Object.assign(r, data);
+    save(); render();
+  };
+  dlg.returnValue = '';
+  dlg.showModal();
+}
+
+/* ---------------- 요리 세션 ---------------- */
+function renderSession() {
+  const S = state.session;
+  S.items = S.items.filter((i) => recipeById(i.rid));
+  if (!S.items.length) {
+    $('#view-session').innerHTML = `<div class="empty" style="margin:auto">진행 중인 요리가 없어요.<br><br><button class="primary" data-go="library">레시피 고르기</button></div>`;
+    return;
+  }
+  S.focus = Math.min(Math.max(0, S.focus), S.items.length - 1);
+  const n = Math.min(S.items.length, 3);
+  $('#view-session').innerHTML = `
+    <div class="cols" style="--n:${n}">
+      ${S.items.map((it, idx) => colHtml(it, idx)).join('')}
+    </div>
+    <div class="session-foot">
+      <span>${S.items.length > 3 ? '◀ 옆으로 밀어서 다른 요리 보기 ▶' : '요리를 누르면 음성 명령 대상이 돼요'}</span>
+      <span><button class="ghost" data-go="library">＋ 요리 추가</button>
+      <button class="ghost" id="endSession">모두 끝내기</button></span>
+    </div>`;
+  $$('.col', $('#view-session')).forEach(scrollToCurrent);
+  updateTimers();
+}
+
+function colHtml(it, idx) {
+  const r = recipeById(it.rid);
+  const finished = it.step >= r.steps.length;
+  return `
+  <section class="col ${idx === state.session.focus ? 'focused' : ''} ${it.alarm ? 'alarm' : ''}" data-col="${idx}">
+    <header class="col-head">
+      <span class="num">${idx + 1}</span>
+      <h2>${esc(r.title)}</h2>
+      <span class="prog">${Math.min(it.step + 1, r.steps.length)}/${r.steps.length}</span>
+      <button class="x" data-remove="${idx}" aria-label="이 요리 빼기">✕</button>
+    </header>
+    <div class="timer-bar" data-timer="${idx}"></div>
+    <details class="ings"><summary>재료 ${r.ingredients.length}개</summary>${esc(r.ingredients.join(' · '))}</details>
+    <ol class="steps">
+      ${r.steps.map((s, i) => `<li class="step ${i < it.step ? 'done' : i === it.step ? 'current' : i === it.step + 1 ? 'next' : ''}" data-step="${idx}:${i}"><span class="n">${i + 1}</span><span>${esc(s)}</span></li>`).join('')}
+      ${finished ? '<li class="finished">완성! 🎉</li>' : ''}
+    </ol>
+    <footer class="col-foot">
+      <button data-prev="${idx}">◀ 이전</button>
+      ${finished ? `<button class="next" data-remove="${idx}">요리 빼기</button>` : `<button class="next" data-next="${idx}">다음 ▶</button>`}
+    </footer>
+  </section>`;
+}
+
+function scrollToCurrent(col) {
+  const list = $('.steps', col);
+  const cur = $('.step.current', col) || $('.finished', col);
+  if (list && cur) list.scrollTop = cur.offsetTop - list.offsetTop - list.clientHeight * 0.25;
+}
+
+function setFocus(idx, scroll = true) {
+  const S = state.session;
+  if (idx < 0 || idx >= S.items.length) return false;
+  S.focus = idx; save();
+  $$('.col').forEach((c) => c.classList.toggle('focused', +c.dataset.col === idx));
+  if (scroll) $(`.col[data-col="${idx}"]`)?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+  return true;
+}
+
+function moveStep(idx, delta, announce = false) {
+  const it = state.session.items[idx];
+  if (!it) return false;
+  const r = recipeById(it.rid);
+  it.step = Math.max(0, Math.min(r.steps.length, it.step + delta));
+  state.session.focus = idx;
+  save(); renderSession(); setFocus(idx);
+  if (announce) readStep(idx);
+  return true;
+}
+function readStep(idx) {
+  const it = state.session.items[idx];
+  if (!it) return;
+  const r = recipeById(it.rid);
+  if (it.step >= r.steps.length) speak(`${r.title} 완성이에요.`);
+  else speak(`${r.title}, ${it.step + 1}단계. ${r.steps[it.step]}`);
+}
+
+function startTimer(idx, sec) {
+  const it = state.session.items[idx];
+  if (!it || !sec) return false;
+  it.timerEnd = Date.now() + sec * 1000; it.timerTotal = sec; it.alarm = false;
+  save(); renderSession();
+  return true;
+}
+function cancelTimer(idx) {
+  const it = state.session.items[idx];
+  if (!it) return false;
+  it.timerEnd = null; it.alarm = false;
+  save(); renderSession();
+  return true;
+}
+
+function updateTimers() {
+  const S = state.session;
+  S.items.forEach((it, idx) => {
+    const r = recipeById(it.rid);
+    const bar = $(`[data-timer="${idx}"]`);
+    if (it.timerEnd) {
+      const left = (it.timerEnd - Date.now()) / 1000;
+      if (left <= 0 && !it.alarm) {
+        it.alarm = true; save();
+        beep(988, 0.25, 4);
+        speak(`${r.title} 타이머가 끝났어요.`);
+        $(`.col[data-col="${idx}"]`)?.classList.add('alarm');
+      }
+      if (bar) bar.innerHTML = left > 0
+        ? `<span class="time">⏱ ${fmt(left)}</span><button class="cancel" data-cancel="${idx}">취소</button>`
+        : `<span class="time done">⏰ 시간 됐어요!</span><button class="start" data-cancel="${idx}" style="flex:none">확인</button>`;
+    } else if (bar) {
+      const sec = it.step < r.steps.length ? stepTimer(r.steps[it.step]) : 0;
+      const html = sec ? `<button class="start" data-start="${idx}:${sec}">⏱ ${fmtKo(sec)} 타이머 시작</button>` : `<span class="noop">타이머 없음 · "타이머 3분"이라고 말해도 돼요</span>`;
+      if (bar.dataset.html !== html) { bar.innerHTML = html; bar.dataset.html = html; }
+      return;
+    }
+    if (bar) bar.dataset.html = '';
+  });
+  // 장보기 화면 등 다른 화면에 있어도 알람은 울린다
+  if (state.view !== 'session') S.items.forEach((it) => {
+    if (it.timerEnd && !it.alarm && it.timerEnd <= Date.now()) {
+      it.alarm = true; save(); beep(988, 0.25, 4);
+      speak(`${recipeById(it.rid).title} 타이머가 끝났어요.`);
+      toast(`⏰ ${recipeById(it.rid).title} 타이머 끝!`, 6000);
+    }
+  });
+}
+setInterval(updateTimers, 500);
+
+/* ---------------- 음성 명령 해석 ---------------- */
+function runCommand(raw) {
+  const t = raw.replace(/[.?!]/g, ' ').trim();
+  const n = nospace(t);
+  if (!n) return false;
+  const S = state.session;
+
+  // 1) 화면 이동
+  if (/^(장보기|쇼핑|살거|살것|홈)(화면|목록)?(보여줘|열어줘|으로|로)?(가자|가줘)?$/.test(n) || /장보기(화면|목록)(보여|열어|으로|로)/.test(n)) { go('home'); return 'ok'; }
+  if (/(요리|레시피)(화면|목록|보관함)?(보여|열어|으로|로|가자|가줘)|^요리화면$|^레시피$/.test(n) && !/(추가|하자|만들자)/.test(n)) { go('cook'); return 'ok'; }
+
+  // 2) 장보기 추가: "우유랑 대파 추가해줘", "계란 사야 돼"
+  let m = t.match(/^(.*?)\s*(을|를)?\s*(장보기\s*(목록)?에|목록에)?\s*(추가|사야|적어|넣어)/);
+  if (m && m[1].trim() && !/타이머/.test(n)) {
+    const names = splitItems(m[1]);
+    // 레시피 이름이면 요리에 추가로 처리 ("제육볶음 추가")
+    const recs = matchRecipes(nospace(m[1]));
+    if (recs.length && recs.length === names.length && /추가/.test(m[5])) {
+      const k = startCooking(recs.map((r) => r.id));
+      toast(k ? `${recs.map((r) => r.title).join(', ')} 요리를 시작해요` : '이미 요리 중이에요');
+      return 'ok';
+    }
+    const added = addShopping(names);
+    toast(added.length ? `🛒 ${added.join(', ')} 추가` : '이미 목록에 있어요');
+    if (added.length) speak(`${added.join(', ')} 추가했어요.`);
+    return 'ok';
+  }
+  // 3) 장보기 체크: "우유 샀어"
+  m = t.match(/^(.*?)\s*(샀어|샀다|샀음|샀고|체크|지워)/);
+  if (m && m[1].trim()) {
+    const names = splitItems(m[1]);
+    const hits = [];
+    for (const nm of names) {
+      const it = state.shopping.find((i) => !i.checked && (nospace(i.name).includes(nospace(nm)) || nospace(nm).includes(nospace(i.name))));
+      if (it) { it.checked = true; it.checkedAt = Date.now(); hits.push(it.name); }
+    }
+    save(); render();
+    toast(hits.length ? `✓ ${hits.join(', ')} 체크` : '목록에서 찾지 못했어요');
+    return 'ok';
+  }
+
+  // 4) 요리 시작: "김치찌개랑 계란말이 하자"
+  if (/(하자|만들자|할래|시작하자|요리하자|해먹자|먹자)$/.test(n)) {
+    const recs = matchRecipes(n);
+    if (recs.length) {
+      startCooking(recs.map((r) => r.id));
+      speak(`${recs.map((r) => r.title).join(', ')} 시작할게요.`);
+      return 'ok';
+    }
+  }
+
+  // 5) 요리 중 명령
+  if (!S.items.length) return false;
+  const target = findTarget(n);
+  const idx = target.idx, rest = target.rest;
+  const it = S.items[idx];
+  const r = recipeById(it.rid);
+  const cookCmd = /(타이머|다음|넘겨|다했어|다됐어|이전|뒤로|전단계|다시|읽어|뭐였지|뭐라고|재료|얼마|남았|오른쪽|왼쪽|완성)/.test(rest);
+  if (cookCmd && state.view !== 'session') go('session');
+
+  if (/타이머|얼마|남았/.test(rest)) {
+    if (/(취소|꺼|끄|멈춰|정지|그만|확인)/.test(rest)) { cancelTimer(idx); toast(`${r.title} 타이머 취소`); return 'ok'; }
+    if (/(얼마|남았)/.test(rest)) {
+      if (it.timerEnd && it.timerEnd > Date.now()) speak(`${r.title} ${fmtKo((it.timerEnd - Date.now()) / 1000)} 남았어요.`);
+      else speak(`${r.title}에는 켜진 타이머가 없어요.`);
+      return 'ok';
+    }
+    const sec = parseDuration(rest) || (it.step < r.steps.length ? stepTimer(r.steps[it.step]) : 0);
+    if (!sec) { toast('몇 분인지 말해주세요. 예: "타이머 5분"'); return 'ok'; }
+    startTimer(idx, sec); setFocus(idx);
+    speak(`${r.title} ${fmtKo(sec)} 타이머 시작.`);
+    return 'ok';
+  }
+  if (/재료/.test(rest)) { setFocus(idx); speak(`${r.title} 재료는 ${r.ingredients.join(', ')} 이에요.`); return 'ok'; }
+  if (/(다음|넘겨|다했어|다됐어)/.test(rest)) { moveStep(idx, 1, true); return 'ok'; }
+  if (/(이전|뒤로|전단계)/.test(rest)) { moveStep(idx, -1, true); return 'ok'; }
+  if (/(다시|읽어|뭐였지|뭐라고|몇단계)/.test(rest)) { setFocus(idx); readStep(idx); return 'ok'; }
+  if (/완성/.test(rest)) { it.step = r.steps.length; save(); renderSession(); setFocus(idx); speak(`${r.title} 완성!`); return 'ok'; }
+  if (/오른쪽/.test(rest)) { setFocus(Math.min(S.focus + 1, S.items.length - 1)); return 'ok'; }
+  if (/왼쪽/.test(rest)) { setFocus(Math.max(S.focus - 1, 0)); return 'ok'; }
+  if (!target.implicit) { go('session'); setFocus(idx); readStep(idx); return 'ok'; }
+  return false;
+}
+
+function splitItems(s) {
+  return s.replace(/(장보기|목록)(에|좀)?/g, ' ').replace(/\s(좀)\s?/g, ' ')
+    .split(/\s*(?:,|이랑|랑|하고|그리고|및)\s*/)
+    .map((x) => x.trim().replace(/(을|를)$/, '').trim())
+    .filter(Boolean);
+}
+function matchRecipes(n) {
+  return state.recipes.filter((r) => n.includes(nospace(r.title)));
+}
+function findTarget(n) {
+  const S = state.session;
+  const ords = [[/(첫번째|첫째|1번)/, 0], [/(두번째|둘째|2번)/, 1], [/(세번째|셋째|3번)/, 2], [/(네번째|넷째|4번)/, 3], [/(다섯번째|5번)/, 4]];
+  for (const [re, i] of ords) if (re.test(n) && S.items[i]) return { idx: i, rest: n.replace(re, '') };
+  let best = -1, len = 0, title = '';
+  S.items.forEach((it, i) => {
+    const tn = nospace(recipeById(it.rid).title);
+    if (n.includes(tn) && tn.length > len) { best = i; len = tn.length; title = tn; }
+  });
+  if (best >= 0) return { idx: best, rest: n.replace(title, '') };
+  return { idx: S.focus, rest: n, implicit: true };
+}
+
+/* ---------------- 음성 인식 ---------------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, wantListen = false, listening = false, awakeUntil = 0, restartTimer;
+
+function wakeRegex() {
+  const w = nospace(state.settings.wakeName || '요리야');
+  return new RegExp(w.split('').map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'));
+}
+
+function ensureRec() {
+  if (rec || !SR) return;
+  rec = new SR();
+  rec.lang = 'ko-KR';
+  rec.continuous = true;
+  rec.interimResults = false;
+  rec.maxAlternatives = 3;
+  rec.onstart = () => { listening = true; updateMic(); };
+  rec.onend = () => {
+    listening = false; updateMic();
+    if (wantListen && !speaking) { clearTimeout(restartTimer); restartTimer = setTimeout(safeStart, 250); }
+  };
+  rec.onerror = (e) => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      wantListen = false; updateMic();
+      toast('마이크 권한이 필요해요. (HTTPS 또는 localhost에서 열어야 해요)', 5000);
+    }
+  };
+  rec.onresult = (e) => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (!e.results[i].isFinal) continue;
+      handleUtterance([...e.results[i]].map((a) => a.transcript.trim()).filter(Boolean));
+    }
+  };
+}
+function safeStart() { if (!rec || listening || speaking || !wantListen) return; try { rec.start(); } catch (_) {} }
+function pauseRecognition() { if (rec && listening) try { rec.abort(); } catch (_) {} }
+function resumeRecognition() { if (wantListen) { clearTimeout(restartTimer); restartTimer = setTimeout(safeStart, 300); } }
+
+function toggleListening() {
+  if (!SR) { toast('이 브라우저는 음성 인식을 지원하지 않아요. 안드로이드 Chrome에서 열어주세요.', 4000); return; }
+  wantListen = !wantListen;
+  if (wantListen) { ensureRec(); safeStart(); beep(660, 0.08); }
+  else { awakeUntil = 0; try { rec.abort(); } catch (_) {} }
+  updateMic();
+}
+
+function updateMic() {
+  const b = $('#micBtn');
+  const awake = state.settings.wakeWord && Date.now() < awakeUntil;
+  b.classList.toggle('on', wantListen);
+  b.classList.toggle('awake', wantListen && awake);
+  b.classList.toggle('speaking', speaking);
+  $('#micLabel').textContent = !wantListen ? '음성 꺼짐'
+    : speaking ? '말하는 중'
+    : awake ? '말씀하세요'
+    : state.settings.wakeWord ? `"${state.settings.wakeName}" 대기` : '듣는 중';
+}
+
+function showHeard(text, ok) {
+  const h = $('#heard');
+  h.textContent = `“${text}”`;
+  h.classList.toggle('ok', !!ok);
+}
+
+function handleUtterance(alts) {
+  if (!alts.length) return;
+  const s = state.settings;
+  let woke = false;
+  for (const raw of alts) {
+    let text = raw;
+    if (s.wakeWord) {
+      const m = text.match(wakeRegex());
+      if (m) {
+        woke = true;
+        text = text.slice(m.index + m[0].length).replace(/^[\s,.!?]+/, '');
+        if (!text) {
+          awakeUntil = Date.now() + 8000; updateMic(); beep(880, 0.08);
+          setTimeout(updateMic, 8100);
+          showHeard(raw, true);
+          return;
+        }
+      } else if (Date.now() > awakeUntil) continue;
+      else woke = true;
+    }
+    if (runCommand(text)) { awakeUntil = 0; updateMic(); showHeard(raw, true); beep(1175, 0.06); return; }
+  }
+  if (!s.wakeWord || woke) { showHeard(alts[0], false); toast(`"${alts[0]}" — 잘 모르겠어요`); awakeUntil = 0; updateMic(); }
+}
+
+/* ---------------- 화면 꺼짐 방지 ---------------- */
+let wakeLock = null;
+async function requestWakeLock() {
+  if (!state.settings.keepAwake || !('wakeLock' in navigator) || wakeLock) return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => (wakeLock = null)); } catch (_) {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { requestWakeLock(); resumeRecognition(); } });
+
+/* ---------------- 이벤트 ---------------- */
+document.addEventListener('pointerdown', () => { requestWakeLock(); if (audioCtx?.state === 'suspended') audioCtx.resume(); }, { capture: true });
+
+$('.nav').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) go(b.dataset.view); });
+$('#micBtn').addEventListener('click', toggleListening);
+$('#settingsBtn').addEventListener('click', openSettings);
+
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'addForm') return;
+  e.preventDefault();
+  const v = $('#addInput').value;
+  addShopping(v.split(','));
+  $('#addInput')?.focus();
+});
+
+document.addEventListener('click', (e) => {
+  const d = (k) => e.target.closest(`[data-${k}]`)?.dataset[k];
+  let v;
+  if ((v = d('go'))) return go(v);
+  // 장보기
+  if ((v = d('del'))) { state.shopping = state.shopping.filter((i) => i.id !== v); save(); return render(); }
+  if ((v = d('check'))) return setChecked(v, true);
+  if ((v = d('uncheck'))) return setChecked(v, false);
+  if (e.target.id === 'clearDone') { state.shopping = state.shopping.filter((i) => !i.checked); save(); return render(); }
+  // 레시피
+  if ((v = d('edit'))) return openEditor(v);
+  if ((v = d('pick'))) { selected.has(v) ? selected.delete(v) : selected.add(v); return renderLibrary(); }
+  if (e.target.id === 'clearSel') { selected.clear(); return renderLibrary(); }
+  if (e.target.id === 'openPrep') return openPrep();
+  if (e.target.closest('.prep-item')) return e.target.closest('.prep-item').classList.toggle('missing');
+  // 세션
+  if ((v = d('next'))) return moveStep(+v, 1);
+  if ((v = d('prev'))) return moveStep(+v, -1);
+  if ((v = d('start'))) { const [i, sec] = v.split(':').map(Number); return startTimer(i, sec); }
+  if ((v = d('cancel'))) return cancelTimer(+v);
+  if ((v = d('remove')) != null) {
+    state.session.items.splice(+v, 1); save();
+    return state.session.items.length ? renderSession() : go('cook');
+  }
+  if ((v = d('step'))) { const [ci, si] = v.split(':').map(Number); state.session.items[ci].step = si; state.session.focus = ci; save(); return renderSession(); }
+  if (e.target.id === 'endSession') {
+    if (!confirm('진행 중인 요리를 모두 끝낼까요?')) return;
+    state.session.items = []; save(); return go('home');
+  }
+  if ((v = d('col')) != null) {
+    const it = state.session.items[+v];
+    if (it?.alarm) cancelTimer(+v);
+    setFocus(+v, false);
+  }
+});
+
+/* ---------------- 설정 ---------------- */
+function openSettings() {
+  const f = $('#settingsForm'), s = state.settings;
+  f.wakeWord.checked = s.wakeWord; f.wakeName.value = s.wakeName; f.tts.checked = s.tts; f.keepAwake.checked = s.keepAwake;
+  $('#settingsDlg').showModal();
+}
+$('#settingsDlg').addEventListener('close', () => {
+  const f = $('#settingsForm');
+  Object.assign(state.settings, { wakeWord: f.wakeWord.checked, wakeName: f.wakeName.value.trim() || '요리야', tts: f.tts.checked, keepAwake: f.keepAwake.checked });
+  save(); updateMic();
+  if (state.settings.keepAwake) requestWakeLock(); else wakeLock?.release();
+});
+$('#cmdTestBtn').addEventListener('click', () => {
+  const v = $('#cmdTest').value.trim();
+  if (!v) return;
+  const ok = runCommand(v.replace(wakeRegex(), '').trim());
+  showHeard(v, !!ok);
+  if (!ok) toast(`"${v}" — 잘 모르겠어요`);
+  $('#cmdTest').value = '';
+});
+$('#resetData').addEventListener('click', () => {
+  if (!confirm('장보기 목록, 레시피, 진행 중인 요리가 모두 처음 상태로 돌아가요. 초기화할까요?')) return;
+  state = defaultState(); save(); $('#settingsDlg').close(); render();
+});
+
+/* ---------------- 시계 / 시작 ---------------- */
+function tickClock() {
+  const d = new Date();
+  $('#clock').textContent = d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+setInterval(tickClock, 10000); tickClock();
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => {};
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+if (!['home', 'library', 'session'].includes(state.view)) state.view = 'home';
+render(); updateMic();
+
+// 테스트/디버그용
+window.kitchen = { runCommand, state: () => state };
