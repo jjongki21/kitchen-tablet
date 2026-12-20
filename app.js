@@ -46,7 +46,7 @@ function defaultState() {
     shopping: ['우유', '대파', '두부', '계란'].map((name) => ({ id: uid(), name, checked: false, checkedAt: 0 })),
     recipes: SEED_RECIPES.map((r) => ({ id: uid(), favorite: false, lastUsed: 0, ...r })),
     session: { items: [], focus: 0 },
-    settings: { wakeWord: true, wakeName: '대지야', tts: true, keepAwake: true },
+    settings: { wakeWord: true, wakeName: '요리야', tts: true, keepAwake: true },
     view: 'home',
     deletedShared: [], // PC에서 등록한 레시피 중 태블릿에서 지운 것 (다시 받지 않음)
   };
@@ -56,7 +56,6 @@ function load() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY));
     // 예전 기본 호출어를 그대로 쓰던 태블릿은 새 기본값으로 바꾼다 (직접 바꾼 호출어는 유지)
-    if (s?.settings?.wakeName === '요리야') s.settings.wakeName = '대지야';
     if (s && s.recipes) return { ...defaultState(), ...s, settings: { ...defaultState().settings, ...s.settings } };
   } catch (_) {}
   return defaultState();
@@ -201,7 +200,7 @@ function renderHome() {
         <span class="box"></span><span class="name">${esc(i.name)}</span>
         <button class="del" data-del="${i.id}" aria-label="삭제">✕</button>
       </div>`).join('')}</div>`
-      : `<div class="empty">살 것이 없어요. "대지야, 우유 추가해줘"라고 말해보세요.</div>`}
+      : `<div class="empty">살 것이 없어요. "요리야, 우유 추가해줘"라고 말해보세요.</div>`}
     ${done.length ? `
       <div class="section-title">최근에 산 것 · 누르면 다시 추가 <button class="link" id="clearDone">기록 지우기</button></div>
       <div class="chips">${done.map((i) => `<button class="chip" data-uncheck="${i.id}">${esc(i.name)}</button>`).join('')}</div>` : ''}
@@ -669,7 +668,7 @@ function soundKey(ch) {
 }
 /** text 안에서 호출어를 찾아 그 뒤의 말을 돌려준다. 없으면 null */
 function stripWake(text) {
-  const wake = nospace(state.settings.wakeName || '대지야').split('').map(soundKey).join('');
+  const wake = nospace(state.settings.wakeName || '요리야').split('').map(soundKey).join('');
   const chars = [], pos = [];
   [...text].forEach((ch, i) => { if (!/\s/.test(ch)) { chars.push(soundKey(ch)); pos.push(i); } });
   const at = chars.join('').indexOf(wake);
@@ -692,7 +691,8 @@ function ensureRec() {
   rec.lang = 'ko-KR';
   // 안드로이드 Chrome은 continuous 모드에서 결과가 중복되거나 멈추는 일이 있어, 한 마디씩 듣고 다시 시작한다
   rec.continuous = !IS_ANDROID;
-  rec.interimResults = false;
+  // 말하는 도중의 글자도 받아서 화면에 보여준다 (마이크가 듣고 있는지 바로 알 수 있게). 명령은 끝난 말로만 실행한다.
+  rec.interimResults = true;
   rec.maxAlternatives = 3;
   rec.onstart = () => { listening = true; voiceDiag.starts++; updateMic(); };
   rec.onend = () => {
@@ -709,7 +709,15 @@ function ensureRec() {
   };
   rec.onresult = (e) => {
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      if (!e.results[i].isFinal) continue;
+      if (!e.results[i].isFinal) {
+        const partial = e.results[i][0].transcript.trim();
+        if (partial) {
+          showHeard(`${partial} …`, false);
+          // 호출어가 들리면 말이 끝나기 전에 바로 반응한다
+          if (state.settings.wakeWord && stripWake(partial) !== null) showWake();
+        }
+        continue;
+      }
       voiceDiag.results++;
       handleUtterance([...e.results[i]].map((a) => a.transcript.trim()).filter(Boolean));
     }
@@ -745,6 +753,21 @@ function showHeard(text, ok) {
   h.classList.toggle('ok', !!ok);
 }
 
+/* 호출어를 알아들었을 때: 화면 가운데에 크게 띄우고, 소리와 진동으로도 알린다 */
+let wakeShownAt = 0, wakeHideTimer;
+function showWake(command) {
+  const o = $('#wakeOverlay');
+  const fresh = Date.now() - wakeShownAt > 1500; // 같은 말에 여러 번 반응하지 않게
+  wakeShownAt = Date.now();
+  $('#wakeText').textContent = command ? `“${command}”` : '네! 말씀하세요';
+  o.classList.toggle('cmd', !!command);
+  o.hidden = false;
+  if (fresh && !command) { beep(880, 0.12); beep(1320, 0.12); navigator.vibrate?.(120); }
+  clearTimeout(wakeHideTimer);
+  wakeHideTimer = setTimeout(() => (o.hidden = true), command ? 1800 : 8000);
+}
+function hideWake() { clearTimeout(wakeHideTimer); $('#wakeOverlay').hidden = true; }
+
 function handleUtterance(alts) {
   if (!alts.length) return;
   voiceDiag.lastHeard = alts[0];
@@ -758,17 +781,18 @@ function handleUtterance(alts) {
         woke = true;
         text = after;
         if (!text) {
-          awakeUntil = Date.now() + 8000; updateMic(); beep(880, 0.08);
+          awakeUntil = Date.now() + 8000; updateMic();
           setTimeout(updateMic, 8100);
           showHeard(raw, true);
+          showWake();
           return;
         }
       } else if (Date.now() > awakeUntil) continue;
       else woke = true;
     }
-    if (runCommand(text)) { awakeUntil = 0; updateMic(); showHeard(raw, true); beep(1175, 0.06); return; }
+    if (runCommand(text)) { awakeUntil = 0; updateMic(); showHeard(raw, true); showWake(`✓ ${text}`); beep(1175, 0.06); return; }
   }
-  if (!s.wakeWord || woke) { showHeard(alts[0], false); toast(`"${alts[0]}" — 잘 모르겠어요`); awakeUntil = 0; updateMic(); }
+  if (!s.wakeWord || woke) { showHeard(alts[0], false); hideWake(); toast(`"${alts[0]}" — 잘 모르겠어요`); awakeUntil = 0; updateMic(); }
   // 호출어 없이 들린 말도 흐리게 보여줘서, 인식은 되고 있다는 걸 알 수 있게 한다
   else showHeard(`${alts[0]}  (호출어 "${s.wakeName}"를 못 들었어요)`, false);
 }
@@ -884,7 +908,7 @@ async function renderVoiceDiag() {
 }
 $('#settingsDlg').addEventListener('close', () => {
   const f = $('#settingsForm');
-  Object.assign(state.settings, { wakeWord: f.wakeWord.checked, wakeName: f.wakeName.value.trim() || '대지야', tts: f.tts.checked, keepAwake: f.keepAwake.checked });
+  Object.assign(state.settings, { wakeWord: f.wakeWord.checked, wakeName: f.wakeName.value.trim() || '요리야', tts: f.tts.checked, keepAwake: f.keepAwake.checked });
   save(); updateMic();
   if (state.settings.keepAwake) requestWakeLock(); else wakeLock?.release();
 });

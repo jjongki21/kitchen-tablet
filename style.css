@@ -192,3 +192,17 @@ details summary { cursor: pointer; font-weight: 700; margin: 6px 0; }
   .nav button { padding: 10px 12px; }
   .heard { display: none; }
 }
+
+/* 호출어를 알아들었을 때 화면 가운데에 크게 */
+.wake-overlay {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50;
+  display: flex; align-items: center; gap: 18px; padding: 26px 40px; border-radius: 28px;
+  background: var(--accent); color: #fff; font-size: 2.2rem; font-weight: 800;
+  box-shadow: 0 12px 40px #0005; pointer-events: none; max-width: 90vw;
+  animation: wakePop .25s ease-out;
+}
+.wake-overlay[hidden] { display: none; }
+.wake-overlay.cmd { background: var(--ok); font-size: 1.7rem; }
+.wake-mic { font-size: 2.6rem; animation: wakePulse 1s infinite alternate; }
+@keyframes wakePop { from { transform: translate(-50%, -50%) scale(.7); opacity: 0; } }
+@keyframes wakePulse { to { transform: scale(1.2); } }
