@@ -29,11 +29,12 @@
 
 ## PC에서 레시피 등록하기
 
-레시피 웹 페이지 주소를 넣으면 Claude가 재료와 단계를 정리해 태블릿에 보내요.
+레시피 웹 페이지 주소를 넣으면 Gemini가 재료와 단계를 정리해 태블릿에 보내요.
 
-1. 처음 한 번만 Claude API 키를 넣어요.
-   - [Claude Console](https://platform.claude.com/settings/keys)에서 API 키를 만들어요(claude.ai와는 별개의 계정이고, 사용한 만큼 요금이 나가요).
-   - `tools\importer\.env` 파일을 만들고 한 줄을 써요: `ANTHROPIC_API_KEY=발급받은키`
+1. 처음 한 번만 Gemini API 키를 넣어요.
+   - [Google AI Studio](https://aistudio.google.com/apikey)에서 API 키를 만들어요.
+   - **결제 계정(Cloud Billing)은 연결하지 마세요.** 연결하지 않으면 무료 등급으로만 쓰여서 요금이 나가지 않아요(대신 하루 사용량 제한이 있어요).
+   - `tools\importer\.env` 파일을 만들고 한 줄을 써요: `GEMINI_API_KEY=발급받은키`
    - 이 파일은 `.gitignore`에 들어 있어서 GitHub에 올라가지 않아요.
 2. 이 폴더의 **`레시피 등록.bat`**을 더블클릭해요. 브라우저에 등록 화면(http://localhost:3939)이 열려요.
 3. 주소를 넣고 **정리하기** → 내용을 확인하고 고친 뒤 **태블릿에 등록**을 눌러요.
@@ -41,7 +42,8 @@
 
 - 페이지를 열 수 없는 사이트는 레시피 글을 복사해서 붙여넣으면 돼요.
 - 태블릿에서 지운 레시피는 다시 받아오지 않아요. 태블릿에서 고친 내용도 덮어쓰지 않아요.
-- 정리에 쓰는 모델은 `claude-opus-5-5`예요. 안전 분류 때문에 거절되면 서버가 다른 모델로 한 번 더 시도해요(server-side fallback).
+- 정리에 쓰는 모델은 `gemini-flash-latest`(항상 최신 Flash 모델을 가리키는 이름)예요. 다른 모델을 쓰려면 `.env`에 `RECIPE_MODEL=모델이름`을 추가해요.
+- "무료 사용량을 다 썼어요"가 나오면 잠시 뒤나 다음 날 다시 하면 돼요. 남은 한도는 AI Studio에서 볼 수 있어요.
 
 ## 태블릿에서 여는 방법
 

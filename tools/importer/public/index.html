@@ -52,7 +52,7 @@
 <body>
 <header>
   <h1>🍳 레시피 등록</h1>
-  <span>레시피 페이지 주소를 넣으면 Claude가 정리해서 주방 태블릿에 보내요</span>
+  <span>레시피 페이지 주소를 넣으면 Gemini가 정리해서 주방 태블릿에 보내요</span>
   <span id="status" class="status"></span>
 </header>
 <main>
@@ -111,7 +111,7 @@ async function loadStatus() {
   try {
     const s = await api('/api/status');
     const el = $('#status');
-    el.textContent = s.hasKey ? `Claude 연결됨 · ${s.model}` : 'API 키 없음 (.env 확인)';
+    el.textContent = s.hasKey ? `Gemini 연결됨 · ${s.model}` : 'API 키 없음 (.env 확인)';
     el.classList.toggle('bad', !s.hasKey);
   } catch (_) {}
 }
@@ -129,7 +129,7 @@ $('#fetchBtn').addEventListener('click', async () => {
   if (!url && !text) return msg('주소를 넣거나 레시피 글을 붙여넣어 주세요.', 'err');
   $('#fetchBtn').disabled = true;
   $('#editor').classList.remove('show');
-  msg(text ? '붙여넣은 글을 정리하는 중이에요…' : '페이지를 읽고 Claude가 정리하는 중이에요… (30초쯤 걸려요)', 'info', true);
+  msg(text ? '붙여넣은 글을 정리하는 중이에요…' : '페이지를 읽고 Gemini가 정리하는 중이에요… (10~30초 걸려요)', 'info', true);
   try {
     const r = await api('/api/organize', text ? { text, url } : { url });
     source = r.source || url;

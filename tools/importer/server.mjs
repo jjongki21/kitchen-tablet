@@ -1,9 +1,10 @@
 // 레시피 등록 도구 (PC 전용)
-// 레시피 웹 페이지 주소나 글을 받아 Claude로 정리한 뒤, 저장소의 recipes.json에 넣고 GitHub에 올린다.
+// 레시피 웹 페이지 주소나 글을 받아 Gemini로 정리한 뒤, 저장소의 recipes.json에 넣고 GitHub에 올린다.
 // 태블릿 앱은 recipes.json을 주기적으로 읽어 새 레시피를 추가한다.
 //
 // 실행: npm start  →  http://localhost:3939
-// 인증: ANTHROPIC_API_KEY 환경 변수 또는 이 폴더의 .env 파일 (ANTHROPIC_API_KEY=...)
+// 인증: 이 폴더의 .env 파일에 GEMINI_API_KEY=... (Google AI Studio에서 발급, 결제 연결 없이 무료 등급)
+// 모델: 기본 gemini-flash-latest. 바꾸려면 .env에 RECIPE_MODEL=모델이름
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -11,15 +12,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import Anthropic from '@anthropic-ai/sdk';
-import { betaStandardSchemaOutputFormat } from '@anthropic-ai/sdk/helpers/beta/standard-schema';
+import { GoogleGenAI, ApiError } from '@google/genai';
 import { z } from 'zod';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = process.env.KITCHEN_REPO ? path.resolve(process.env.KITCHEN_REPO) : path.resolve(here, '..', '..');
 const recipesFile = path.join(repoRoot, 'recipes.json');
 const PORT = Number(process.env.PORT) || 3939;
-const MODEL = process.env.RECIPE_MODEL || 'claude-opus-5-5';
 
 // .env 읽기 (있으면)
 const envFile = path.join(here, '.env');
@@ -30,7 +29,9 @@ if (fs.existsSync(envFile)) {
   }
 }
 
-const client = new Anthropic();
+const MODEL = process.env.RECIPE_MODEL || 'gemini-flash-latest';
+const API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+const ai = API_KEY ? new GoogleGenAI({ apiKey: API_KEY }) : null;
 
 /* ---------------- 레시피 스키마 / 프롬프트 ---------------- */
 const RecipeSchema = z.object({
@@ -41,6 +42,7 @@ const RecipeSchema = z.object({
   steps: z.array(z.string()).describe('조리 단계. 한 단계에 동작 하나, 짧은 문장'),
   note: z.string().describe('알아둘 점 한두 문장. 없으면 빈 문자열'),
 });
+const { $schema: _unused, ...RECIPE_JSON_SCHEMA } = z.toJSONSchema(RecipeSchema); // Gemini는 $schema 키를 받지 않음
 
 const SYSTEM = `당신은 레시피 웹 페이지를 주방 태블릿 앱용 레시피로 정리합니다.
 태블릿은 요리하는 동안 멀리서 보고, 음성으로 단계를 읽어 줍니다. 그래서:
@@ -101,7 +103,7 @@ async function fetchPage(url) {
   return extractPage(html);
 }
 
-/* ---------------- Claude로 정리 ---------------- */
+/* ---------------- Gemini로 정리 ---------------- */
 const MAX_CHARS = 300_000; // 이보다 긴 글은 자르지 않고 붙여넣기를 부탁한다
 
 async function organize({ url, text }) {
@@ -122,21 +124,27 @@ async function organize({ url, text }) {
     throw new UserError(`페이지가 너무 길어요 (${material.length.toLocaleString()}자). 레시피 부분만 복사해서 붙여넣어 주세요.`);
   }
 
-  const response = await client.beta.messages.parse({
+  if (!ai) throw new UserError('Gemini API 키가 설정되지 않았어요. tools\\importer\\.env 파일에 GEMINI_API_KEY를 넣어 주세요.');
+
+  const response = await ai.models.generateContent({
     model: MODEL,
-    max_tokens: 16000,
-    // Opus 5.5가 안전 분류로 거절하면 서버가 다른 모델로 다시 시도한다
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    system: SYSTEM,
-    messages: [{ role: 'user', content: `${material}\n\n위 자료에서 레시피를 정리해 주세요.` }],
-    output_config: { effort: 'medium', format: betaStandardSchemaOutputFormat(RecipeSchema) },
+    contents: `${material}\n\n위 자료에서 레시피를 정리해 주세요.`,
+    config: {
+      systemInstruction: SYSTEM,
+      responseMimeType: 'application/json',
+      responseJsonSchema: RECIPE_JSON_SCHEMA,
+    },
   });
 
-  if (response.stop_reason === 'refusal') throw new UserError('Claude가 이 페이지 처리를 거절했어요. 다른 페이지로 시도해 주세요.');
-  if (response.stop_reason === 'max_tokens') throw new UserError('레시피가 너무 길어서 정리하다 끊겼어요. 레시피 부분만 붙여넣어 주세요.');
-  const recipe = response.parsed_output;
-  if (!recipe) throw new UserError('Claude의 응답을 읽지 못했어요. 다시 시도해 주세요.');
+  if (response.promptFeedback?.blockReason) throw new UserError(`Gemini가 이 페이지 처리를 거절했어요 (${response.promptFeedback.blockReason}). 다른 페이지로 시도해 주세요.`);
+  const finish = response.candidates?.[0]?.finishReason;
+  if (finish === 'MAX_TOKENS') throw new UserError('레시피가 너무 길어서 정리하다 끊겼어요. 레시피 부분만 붙여넣어 주세요.');
+  if (finish && finish !== 'STOP') throw new UserError(`Gemini가 응답을 마치지 못했어요 (${finish}). 다시 시도해 주세요.`);
+
+  let parsed;
+  try { parsed = RecipeSchema.safeParse(JSON.parse(response.text ?? '')); } catch { parsed = { success: false }; }
+  if (!parsed.success) throw new UserError('Gemini의 응답을 읽지 못했어요. 다시 시도해 주세요.');
+  const recipe = parsed.data;
   if (!recipe.found || !recipe.steps.length) throw new UserError('이 페이지에서 레시피를 찾지 못했어요.');
   return { ...recipe, source: url || '' };
 }
@@ -215,16 +223,19 @@ async function readJson(req) {
 
 function apiErrorMessage(e) {
   if (e instanceof UserError) return [400, e.message];
-  if (e instanceof Anthropic.AuthenticationError) return [401, 'Claude API 인증에 실패했어요. API 키를 확인해 주세요.'];
-  if (e instanceof Anthropic.PermissionDeniedError) return [403, 'API 키에 이 모델을 쓸 권한이 없어요.'];
-  if (e instanceof Anthropic.RateLimitError) return [429, '요청이 너무 많아요. 잠시 후 다시 시도해 주세요.'];
-  if (e instanceof Anthropic.BadRequestError) {
-    if (/credit balance/i.test(e.message)) return [402, 'Claude API 크레딧이 부족해요. Console의 Billing에서 충전해 주세요.'];
-    return [400, `Claude API 요청 오류: ${e.message}`];
+  if (e instanceof ApiError) {
+    switch (e.status) {
+      case 400: return /API key/i.test(e.message)
+        ? [401, 'Gemini API 키가 올바르지 않아요. .env의 GEMINI_API_KEY를 확인해 주세요.']
+        : [400, `Gemini API 요청 오류: ${e.message}`];
+      case 401: case 403: return [401, 'Gemini API 키가 올바르지 않거나 권한이 없어요. .env의 GEMINI_API_KEY를 확인해 주세요.'];
+      case 404: return [404, `'${MODEL}' 모델을 찾지 못했어요. .env의 RECIPE_MODEL을 확인해 주세요.`];
+      case 429: return [429, '무료 사용량을 다 썼어요. 잠시 뒤(하루 한도라면 내일) 다시 시도해 주세요.'];
+      case 500: case 503: return [503, 'Gemini 서버가 바빠요. 잠시 후 다시 시도해 주세요.'];
+      default: return [502, `Gemini API 오류 (${e.status}): ${e.message}`];
+    }
   }
-  if (e instanceof Anthropic.APIConnectionError) return [502, 'Claude API에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'];
-  if (e instanceof Anthropic.APIError) return [502, `Claude API 오류 (${e.status}): ${e.message}`];
-  if (/Could not resolve authentication|apiKey|authToken/i.test(e.message)) return [401, 'Claude API 키가 설정되지 않았어요. tools\\importer\\.env 파일에 ANTHROPIC_API_KEY를 넣어 주세요.'];
+  if (/fetch failed|ENOTFOUND|ECONNRESET|ETIMEDOUT/i.test(e.message)) return [502, 'Gemini API에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'];
   return [500, e.message];
 }
 
@@ -236,7 +247,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && pathname === '/api/recipes') return send(res, 200, readRecipes());
     if (req.method === 'GET' && pathname === '/api/status') {
-      return send(res, 200, { model: MODEL, hasKey: !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) });
+      return send(res, 200, { model: MODEL, hasKey: !!API_KEY });
     }
     if (req.method === 'POST' && pathname === '/api/organize') return send(res, 200, await organize(await readJson(req)));
     if (req.method === 'POST' && pathname === '/api/save') return send(res, 200, await saveRecipe(await readJson(req)));
@@ -251,7 +262,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`레시피 등록 도구: http://localhost:${PORT}  (모델: ${MODEL})`);
-  if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
-    console.log('※ ANTHROPIC_API_KEY가 없어요. tools\\importer\\.env 파일에 넣어 주세요.');
-  }
+  if (!API_KEY) console.log('※ GEMINI_API_KEY가 없어요. tools\\importer\\.env 파일에 넣어 주세요.');
 });

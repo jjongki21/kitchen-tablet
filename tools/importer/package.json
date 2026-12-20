@@ -2,12 +2,12 @@
   "name": "kitchen-recipe-importer",
   "private": true,
   "type": "module",
-  "description": "PC에서 레시피 웹 페이지를 Claude로 정리해 주방 태블릿 앱에 등록하는 도구",
+  "description": "PC에서 레시피 웹 페이지를 Gemini로 정리해 주방 태블릿 앱에 등록하는 도구",
   "scripts": {
     "start": "node server.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "latest",
+    "@google/genai": "^3.12.0",
     "zod": "^4"
   }
 }
