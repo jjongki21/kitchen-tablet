@@ -41,10 +41,31 @@ const SEED_RECIPES = [
   },
 ];
 
+/* ---------------- 분류 ---------------- */
+// 기본 분류 (보여주는 순서). 편집 화면에서 새 분류를 직접 만들 수도 있다.
+const CATEGORIES = ['밥·면', '국·찌개', '반찬', '메인요리', '간식·디저트', '기타'];
+/** 분류가 없는 레시피는 이름으로 짐작한다 (처음 한 번만, 이후엔 편집에서 바꿀 수 있다) */
+function guessCategory(title = '') {
+  const t = nospace(title);
+  if (/(찌개|전골|국$|탕$|국밥$)/.test(t) && !/국수/.test(t)) return '국·찌개';
+  if (/(덮밥|볶음밥|비빔밥|김밥|주먹밥|밥$|면$|국수|파스타|스파게티|라면|우동|냉면|칼국수|죽$|리조또)/.test(t)) return '밥·면';
+  if (/(케이크|쿠키|빵|디저트|떡|푸딩|와플|팬케이크|머핀|샐러드)/.test(t)) return '간식·디저트';
+  if (/(말이|나물|무침|조림|장아찌|김치|전$|부침|볶음$|멸치|어묵|계란찜)/.test(t) && !/(제육|불고기|오징어볶음|닭)/.test(t)) return '반찬';
+  if (/(볶음|구이|찜|튀김|스테이크|불고기|갈비|수육|보쌈|닭|커틀릿|까스)/.test(t)) return '메인요리';
+  return '기타';
+}
+const catOf = (r) => r.category || '기타';
+/** 기본 분류 + 레시피에 쓰인 분류 (순서: 기본 → 직접 만든 것 → 기타) */
+function allCategories() {
+  const used = new Set(state.recipes.map(catOf));
+  const custom = [...used].filter((c) => !CATEGORIES.includes(c)).sort((a, b) => a.localeCompare(b, 'ko'));
+  return [...CATEGORIES.slice(0, -1), ...custom, '기타'];
+}
+
 function defaultState() {
   return {
     shopping: ['우유', '대파', '두부', '계란'].map((name) => ({ id: uid(), name, checked: false, checkedAt: 0 })),
-    recipes: SEED_RECIPES.map((r) => ({ id: uid(), favorite: false, lastUsed: 0, ...r })),
+    recipes: SEED_RECIPES.map((r) => ({ id: uid(), favorite: false, lastUsed: 0, category: guessCategory(r.title), ...r })),
     session: { items: [], focus: 0 },
     settings: { wakeWord: true, wakeName: '요리야', tts: true, keepAwake: true },
     view: 'home',
@@ -55,8 +76,11 @@ function defaultState() {
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY));
-    // 예전 기본 호출어를 그대로 쓰던 태블릿은 새 기본값으로 바꾼다 (직접 바꾼 호출어는 유지)
-    if (s && s.recipes) return { ...defaultState(), ...s, settings: { ...defaultState().settings, ...s.settings } };
+    if (s && s.recipes) {
+      // 분류가 생기기 전에 저장된 레시피는 이름으로 분류를 붙여 준다
+      s.recipes.forEach((r) => { if (!r.category) r.category = guessCategory(r.title); });
+      return { ...defaultState(), ...s, settings: { ...defaultState().settings, ...s.settings } };
+    }
   } catch (_) {}
   return defaultState();
 }
@@ -209,24 +233,44 @@ function renderHome() {
 
 /* ---------------- 레시피 고르기 ---------------- */
 const selected = new Set();
+let libCat = 'all'; // 'all' | 'fav' | 분류 이름
 
 function renderLibrary() {
   const inSession = new Set(state.session.items.map((i) => i.rid));
-  const list = [...state.recipes].sort((a, b) => (b.favorite - a.favorite) || (b.lastUsed - a.lastUsed) || a.title.localeCompare(b.title, 'ko'));
+  const sorted = [...state.recipes].sort((a, b) => (b.favorite - a.favorite) || (b.lastUsed - a.lastUsed) || a.title.localeCompare(b.title, 'ko'));
   const n = state.session.items.length;
-  $('#view-library').innerHTML = `
-    <h1>무엇을 만들까요? <small>여러 개를 골라 함께 요리할 수 있어요</small></h1>
-    ${n ? `<button class="ghost" data-go="session" style="margin-bottom:16px">← 요리 중인 ${n}개로 돌아가기</button>` : ''}
-    <div class="recipe-grid">
-      ${list.map((r) => `
+  const cats = allCategories().filter((c) => sorted.some((r) => catOf(r) === c));
+  if (libCat !== 'all' && libCat !== 'fav' && !cats.includes(libCat)) libCat = 'all';
+  const favCount = sorted.filter((r) => r.favorite).length;
+  const card = (r) => `
         <div class="recipe-card ${selected.has(r.id) ? 'selected' : ''}" data-pick="${r.id}">
           <span class="sel-mark">${selected.has(r.id) ? '✓' : ''}</span>
           <h3>${r.favorite ? '★ ' : ''}${esc(r.title)}</h3>
           ${inSession.has(r.id) ? '<div class="in-session">● 요리 중</div>' : ''}
           <button class="edit" data-edit="${r.id}" aria-label="편집">✎</button>
-        </div>`).join('')}
-      <button class="recipe-card new" data-edit="new">＋ 새 레시피</button>
+        </div>`;
+  const newCard = `<button class="recipe-card new" data-edit="new">＋ 새 레시피</button>`;
+  let body;
+  if (libCat === 'all') {
+    // 전체: 분류마다 제목을 달고 나눠 보여준다
+    body = cats.map((c) => `
+      <h2 class="cat-title">${esc(c)} <small>${sorted.filter((r) => catOf(r) === c).length}</small></h2>
+      <div class="recipe-grid">${sorted.filter((r) => catOf(r) === c).map(card).join('')}</div>`).join('')
+      + `<div class="recipe-grid" style="margin-top:14px">${newCard}</div>`;
+  } else {
+    const list = libCat === 'fav' ? sorted.filter((r) => r.favorite) : sorted.filter((r) => catOf(r) === libCat);
+    body = `<div class="recipe-grid">${list.map(card).join('')}${newCard}</div>`;
+  }
+  const chip = (key, label, count) => `<button class="cat-chip ${libCat === key ? 'active' : ''}" data-cat="${esc(key)}">${esc(label)}${count != null ? ` <small>${count}</small>` : ''}</button>`;
+  $('#view-library').innerHTML = `
+    <h1>무엇을 만들까요? <small>여러 개를 골라 함께 요리할 수 있어요</small></h1>
+    ${n ? `<button class="ghost" data-go="session" style="margin-bottom:12px">← 요리 중인 ${n}개로 돌아가기</button>` : ''}
+    <div class="cat-bar">
+      ${chip('all', '전체', sorted.length)}
+      ${favCount ? chip('fav', '★ 즐겨찾기', favCount) : ''}
+      ${cats.map((c) => chip(c, c, sorted.filter((r) => catOf(r) === c).length)).join('')}
     </div>
+    <div class="lib-body">${body}</div>
     ${selected.size ? `
       <div class="select-bar">
         <b>${selected.size}개 선택</b>
@@ -277,10 +321,20 @@ function ingredientName(ing) {
 }
 
 /* ---------------- 레시피 편집 ---------------- */
+function markCatChips() {
+  const v = $('#editorForm').category.value.trim();
+  $$('#catChips [data-setcat]').forEach((b) => b.classList.toggle('active', b.dataset.setcat === v));
+}
 function openEditor(id) {
-  const r = id === 'new' ? { title: '', ingredients: [], steps: [], favorite: false } : recipeById(id);
+  // 새 레시피는 지금 보고 있는 분류로 시작한다
+  const startCat = libCat !== 'all' && libCat !== 'fav' ? libCat : '';
+  const r = id === 'new' ? { title: '', ingredients: [], steps: [], favorite: libCat === 'fav', category: startCat } : recipeById(id);
   const f = $('#editorForm');
   f.title.value = r.title; f.ingredients.value = r.ingredients.join('\n'); f.steps.value = r.steps.join('\n'); f.favorite.checked = !!r.favorite;
+  f.category.value = r.category || '';
+  $('#catChips').innerHTML = allCategories().map((c) => `<button type="button" class="cat-chip" data-setcat="${esc(c)}">${esc(c)}</button>`).join('');
+  f.category.oninput = markCatChips;
+  markCatChips();
   $('#editorTitle').textContent = id === 'new' ? '새 레시피' : '레시피 편집';
   $('#deleteRecipe').hidden = id === 'new';
   $('#deleteRecipe').onclick = async () => {
@@ -297,6 +351,8 @@ function openEditor(id) {
     const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
     const data = { title: f.title.value.trim(), ingredients: lines(f.ingredients.value), steps: lines(f.steps.value), favorite: f.favorite.checked };
     if (!data.title) return;
+    // 분류를 비워 두면 이름으로 짐작한다
+    data.category = f.category.value.trim() || guessCategory(data.title);
     if (id === 'new') state.recipes.push({ id: uid(), lastUsed: 0, ...data });
     else Object.assign(r, data);
     save(); render();
@@ -865,6 +921,8 @@ document.addEventListener('click', (e) => {
   if ((v = d('edit'))) return openEditor(v);
   if ((v = d('pick'))) { selected.has(v) ? selected.delete(v) : selected.add(v); return renderLibrary(); }
   if (e.target.id === 'clearSel') { selected.clear(); return renderLibrary(); }
+  if ((v = d('cat')) != null) { libCat = v; renderLibrary(); $('#view-library').scrollTop = 0; return; }
+  if ((v = d('setcat')) != null) { $('#editorForm').category.value = v; return markCatChips(); }
   if (e.target.id === 'openPrep') return openPrep();
   if (e.target.closest('.prep-item')) return e.target.closest('.prep-item').classList.toggle('missing');
   // 세션
@@ -967,6 +1025,7 @@ async function syncShared() {
         id: r.id, title: String(r.title),
         ingredients: (r.ingredients || []).map(String), steps: (r.steps || []).map(String),
         favorite: false, lastUsed: 0, shared: true, source: r.source || '',
+        category: r.category ? String(r.category) : guessCategory(String(r.title)),
       });
       added.push(r.title);
     }

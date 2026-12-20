@@ -35,6 +35,11 @@
     <form method="dialog" id="editorForm">
       <h2 id="editorTitle">레시피</h2>
       <label>요리 이름 <input name="title" required></label>
+      <div class="cat-pick">
+        <span class="cat-pick-label">분류</span>
+        <div id="catChips" class="cat-chips"></div>
+        <input name="category" placeholder="직접 입력" maxlength="12" autocomplete="off">
+      </div>
       <div class="two">
         <label>재료 <small>(한 줄에 하나)</small><textarea name="ingredients" rows="10"></textarea></label>
         <label>조리 단계 <small>(한 줄에 하나 · "5분"처럼 쓰면 타이머가 생겨요)</small><textarea name="steps" rows="10"></textarea></label>

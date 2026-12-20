@@ -69,7 +69,11 @@
 
     <div id="editor">
       <h2 style="margin-top:14px">2. 확인하고 고치기</h2>
-      <label>요리 이름 <input id="title"></label>
+      <div class="two">
+        <label>요리 이름 <input id="title"></label>
+        <label>분류 <small>(목록에서 고르거나 직접 입력)</small><input id="category" list="catList" maxlength="12"></label>
+      </div>
+      <datalist id="catList"><option>밥·면</option><option>국·찌개</option><option>반찬</option><option>메인요리</option><option>간식·디저트</option><option>기타</option></datalist>
       <div class="two">
         <label>재료 <small>(한 줄에 하나)</small><textarea id="ingredients" rows="12"></textarea></label>
         <label>조리 단계 <small>(한 줄에 하나 · "5분"이 있으면 태블릿에 타이머가 생겨요)</small><textarea id="steps" rows="12"></textarea></label>
@@ -120,7 +124,7 @@ async function loadList() {
   const data = await api('/api/recipes');
   const list = [...data.recipes].reverse();
   $('#list').innerHTML = list.length ? list.map((r) => `
-    <li><span class="t"><b>${esc(r.title)}</b><small>${esc(r.source || '붙여넣은 글')} · ${r.steps.length}단계</small></span>
+    <li><span class="t"><b>${esc(r.title)}</b><small>${esc(r.category || '기타')} · ${esc(r.source || '붙여넣은 글')} · ${r.steps.length}단계</small></span>
     <button data-del="${esc(r.id)}">삭제</button></li>`).join('') : '<li class="empty">아직 없어요.</li>';
 }
 
@@ -134,6 +138,7 @@ $('#fetchBtn').addEventListener('click', async () => {
     const r = await api('/api/organize', text ? { text, url } : { url });
     source = r.source || url;
     $('#title').value = r.title;
+    $('#category').value = r.category || '기타';
     $('#ingredients').value = r.ingredients.join('\n');
     $('#steps').value = r.steps.join('\n');
     $('#note').textContent = [r.servings && `분량: ${r.servings}`, r.note].filter(Boolean).join(' · ');
@@ -150,7 +155,7 @@ $('#cancelBtn').addEventListener('click', () => { $('#editor').classList.remove(
 
 $('#saveBtn').addEventListener('click', async () => {
   const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
-  const body = { title: $('#title').value.trim(), ingredients: lines($('#ingredients').value), steps: lines($('#steps').value), source };
+  const body = { title: $('#title').value.trim(), category: $('#category').value.trim(), ingredients: lines($('#ingredients').value), steps: lines($('#steps').value), source };
   if (!body.title || !body.steps.length) return msg('요리 이름과 조리 단계가 필요해요.', 'err');
   $('#saveBtn').disabled = true;
   msg('저장하고 GitHub에 올리는 중이에요…', 'info', true);

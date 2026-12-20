@@ -213,3 +213,22 @@ details summary { cursor: pointer; font-weight: 700; margin: 6px 0; }
 .ask-dlg p { margin: 0 0 22px; font-size: 1.25rem; font-weight: 700; line-height: 1.5; }
 .ask-btns { display: flex; gap: 10px; justify-content: flex-end; }
 .ask-btns button { padding: 14px 22px; border-radius: 14px; font-weight: 800; font-size: 1.05rem; }
+
+/* 요리 목록 분류 */
+.cat-bar { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 2px 0 14px; position: sticky; top: -20px; z-index: 3; background: var(--bg); margin-top: -4px; padding-top: 8px; }
+.cat-bar::-webkit-scrollbar { display: none; }
+.cat-chip { flex: none; padding: 10px 18px; border-radius: 999px; background: var(--card); border: 2px solid var(--line); font-weight: 700; font-size: 1rem; white-space: nowrap; }
+.cat-chip small { color: var(--muted); font-weight: 600; margin-left: 2px; }
+.cat-chip.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+.cat-chip.active small { color: #cfc4b8; }
+.cat-title { font-size: 1.15rem; margin: 18px 2px 10px; display: flex; align-items: baseline; gap: 8px; }
+.cat-title:first-child { margin-top: 4px; }
+.cat-title small { color: var(--muted); font-size: .85rem; font-weight: 600; }
+.lib-body .recipe-grid { padding-bottom: 0; }
+.lib-body { padding-bottom: 110px; }
+/* 편집 화면 분류 고르기 */
+.cat-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px; }
+.cat-pick-label { font-weight: 700; }
+.cat-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.cat-pick .cat-chip { padding: 7px 14px; font-size: .9rem; }
+.cat-pick input { width: 130px; padding: 8px 12px; border: 2px solid var(--line); border-radius: 12px; background: var(--card); }
