@@ -215,10 +215,8 @@ function renderLibrary() {
         <div class="recipe-card ${selected.has(r.id) ? 'selected' : ''}" data-pick="${r.id}">
           <span class="sel-mark">${selected.has(r.id) ? '✓' : ''}</span>
           <h3>${r.favorite ? '★ ' : ''}${esc(r.title)}</h3>
-          <div class="meta">재료 ${r.ingredients.length}개 · ${r.steps.length}단계${r.shared ? ' · PC에서 등록' : ''}</div>
-          <div class="ing">${esc(r.ingredients.join(', '))}</div>
           ${inSession.has(r.id) ? '<div class="in-session">● 요리 중</div>' : ''}
-          <button class="edit" data-edit="${r.id}">✎ 편집</button>
+          <button class="edit" data-edit="${r.id}" aria-label="편집">✎</button>
         </div>`).join('')}
       <button class="recipe-card new" data-edit="new">＋ 새 레시피</button>
     </div>
@@ -407,6 +405,7 @@ function updateTimers() {
         beep(988, 0.25, 4);
         speak(`${r.title} 타이머가 끝났어요.`);
         $(`.col[data-col="${idx}"]`)?.classList.add('alarm');
+        setFocus(idx); // 알람이 울린 요리를 명령 대상으로 → "타이머 꺼"만 말해도 꺼진다
       }
       if (bar) bar.innerHTML = left > 0
         ? `<span class="time">⏱ ${fmt(left)}</span><button class="cancel" data-cancel="${idx}">취소</button>`
@@ -420,9 +419,9 @@ function updateTimers() {
     if (bar) bar.dataset.html = '';
   });
   // 장보기 화면 등 다른 화면에 있어도 알람은 울린다
-  if (state.view !== 'session') S.items.forEach((it) => {
+  if (state.view !== 'session') S.items.forEach((it, idx) => {
     if (it.timerEnd && !it.alarm && it.timerEnd <= Date.now()) {
-      it.alarm = true; save(); beep(988, 0.25, 4);
+      it.alarm = true; S.focus = idx; save(); beep(988, 0.25, 4);
       speak(`${recipeById(it.rid).title} 타이머가 끝났어요.`);
       toast(`⏰ ${recipeById(it.rid).title} 타이머 끝!`, 6000);
     }
@@ -473,7 +472,7 @@ function runCommand(raw) {
 
   // 4) 요리 시작: "김치찌개랑 계란말이 하자"
   if (/(하자|만들자|할래|시작하자|요리하자|해먹자|먹자)$/.test(n)) {
-    const recs = matchRecipes(n);
+    const recs = matchRecipesLoose(t);
     if (recs.length) {
       startCooking(recs.map((r) => r.id));
       speak(`${recs.map((r) => r.title).join(', ')} 시작할게요.`);
@@ -483,15 +482,45 @@ function runCommand(raw) {
 
   // 5) 요리 중 명령
   if (!S.items.length) return false;
+
+  // 모든 타이머: "타이머 다 알려줘", "타이머 모두 꺼"
+  if (/타이머/.test(n) && /(전부|모든|모두|전체|다알려|다얼마|다남|다말해|다읽어|다꺼|다취소)/.test(n)) {
+    if (/(취소|꺼|끄|멈춰|정지|그만)/.test(n)) {
+      const k = S.items.filter((x) => x.timerEnd).length;
+      S.items.forEach((x) => { x.timerEnd = null; x.alarm = false; });
+      save(); if (state.view === 'session') renderSession();
+      toast(k ? `타이머 ${k}개를 모두 껐어요` : '켜진 타이머가 없어요');
+      return 'ok';
+    }
+    readAllTimers();
+    return 'ok';
+  }
+
   const target = findTarget(n);
-  const idx = target.idx, rest = target.rest;
-  const it = S.items[idx];
-  const r = recipeById(it.rid);
+  if (target.ambiguous) {
+    const names = target.ambiguous.map((i) => recipeById(S.items[i].rid).title).join(', ');
+    toast(`어느 요리인지 헷갈려요: ${names}`, 4000);
+    speak(`${names} 중에 어느 요리인지 이름을 조금 더 말해 주세요.`);
+    return 'ok';
+  }
+  let idx = target.idx;
+  const rest = target.rest;
   const cookCmd = /(타이머|다음|넘겨|다했어|다됐어|이전|뒤로|전단계|다시|읽어|뭐였지|뭐라고|재료|얼마|남았|오른쪽|왼쪽|완성)/.test(rest);
   if (cookCmd && state.view !== 'session') go('session');
 
   if (/타이머|얼마|남았/.test(rest)) {
-    if (/(취소|꺼|끄|멈춰|정지|그만|확인)/.test(rest)) { cancelTimer(idx); toast(`${r.title} 타이머 취소`); return 'ok'; }
+    if (/(취소|꺼|끄|멈춰|정지|그만|확인)/.test(rest)) {
+      // 이름 없이 "타이머 꺼"라고 하면 울리고 있는 알람부터 끈다
+      const ringing = S.items.map((x, i) => (x.alarm ? i : -1)).filter((i) => i >= 0);
+      if (target.implicit && ringing.length) {
+        ringing.forEach((i) => { S.items[i].timerEnd = null; S.items[i].alarm = false; });
+        save(); renderSession(); setFocus(ringing[0]);
+        toast(`${ringing.map((i) => recipeById(S.items[i].rid).title).join(', ')} 알람을 껐어요`);
+        return 'ok';
+      }
+      cancelTimer(idx); toast(`${recipeById(S.items[idx].rid).title} 타이머 취소`); return 'ok';
+    }
+    const it = S.items[idx], r = recipeById(it.rid);
     if (/(얼마|남았)/.test(rest)) {
       if (it.timerEnd && it.timerEnd > Date.now()) speak(`${r.title} ${fmtKo((it.timerEnd - Date.now()) / 1000)} 남았어요.`);
       else speak(`${r.title}에는 켜진 타이머가 없어요.`);
@@ -503,6 +532,7 @@ function runCommand(raw) {
     speak(`${r.title} ${fmtKo(sec)} 타이머 시작.`);
     return 'ok';
   }
+  const it = S.items[idx], r = recipeById(it.rid);
   if (/재료/.test(rest)) { setFocus(idx); speak(`${r.title} 재료는 ${r.ingredients.join(', ')} 이에요.`); return 'ok'; }
   if (/(다음|넘겨|다했어|다됐어)/.test(rest)) { moveStep(idx, 1, true); return 'ok'; }
   if (/(이전|뒤로|전단계)/.test(rest)) { moveStep(idx, -1, true); return 'ok'; }
@@ -520,20 +550,94 @@ function splitItems(s) {
     .map((x) => x.trim().replace(/(을|를)$/, '').trim())
     .filter(Boolean);
 }
+/** 레시피 이름을 그대로 말했을 때만 (장보기 "계란 추가"와 헷갈리지 않도록) */
 function matchRecipes(n) {
   return state.recipes.filter((r) => n.includes(nospace(r.title)));
 }
+
+/** a와 b에 함께 들어 있는 가장 긴 연속 글자 (a 쪽 글자를 돌려준다) */
+function commonPart(a, b) {
+  let best = 0, end = 0;
+  const dp = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = b.length; j >= 1; j--) {
+      dp[j] = a[i - 1] === b[j - 1] ? dp[j - 1] + 1 : 0;
+      if (dp[j] > best) { best = dp[j]; end = i; }
+    }
+  }
+  return a.slice(end - best, end);
+}
+// 이름을 비교할 때 빼는 명령어 (이 말들이 요리 이름과 겹쳐 잘못 고르지 않도록)
+const CMD_WORDS = /(타이머|다음|넘겨|다했어|다됐어|이전|뒤로|전단계|다시|읽어줘|읽어|뭐였지|뭐라고|몇단계|재료|뭐야|얼마|남았어|남았|취소|꺼줘|꺼|멈춰|정지|그만|확인|오른쪽|왼쪽|완성|시작|해줘|줘)/g;
+
+/**
+ * 이름의 일부만 말해도 그 요리를 찾는다 ("덮밥 다음", "찌개 타이머 5분").
+ * 두 글자 이상 겹치는 부분이 가장 긴 요리를 고르고, 똑같이 겹치면 헷갈린다고 알린다.
+ * @returns {{idx:number, part:string}|{ambiguous:number[]}|null}
+ */
+function bestNameMatch(n, titles) {
+  const probe = n.replace(CMD_WORDS, ' ');
+  let best = [], bestLen = 1;
+  titles.forEach((title, i) => {
+    // 명령어를 뺀 조각마다 비교해서, 명령어를 사이에 두고 글자가 이어 붙는 일을 막는다
+    let part = '';
+    for (const piece of probe.split(' ')) {
+      const p = commonPart(piece, nospace(title));
+      if (p.length > part.length) part = p;
+    }
+    if (part.length > bestLen) { best = [{ idx: i, part }]; bestLen = part.length; }
+    else if (part.length === bestLen) best.push({ idx: i, part });
+  });
+  if (!best.length) return null;
+  if (best.length === 1) return best[0];
+  return { ambiguous: best.map((b) => b.idx) };
+}
+
+/** "덮밥이랑 찌개 하자"처럼 여러 요리의 이름 일부로 레시피를 찾는다 */
+function matchRecipesLoose(text) {
+  const titles = state.recipes.map((r) => r.title);
+  const found = [];
+  const parts = nospace(text).replace(/(하자|만들자|할래|시작하자|요리하자|해먹자|먹자)$/, '').split(/,|이랑|랑|하고|그리고|및/);
+  for (const part of parts) {
+    if (!part) continue;
+    const exact = state.recipes.filter((r) => part.includes(nospace(r.title)));
+    if (exact.length) { found.push(...exact); continue; }
+    const m = bestNameMatch(part, titles);
+    if (m && !m.ambiguous) found.push(state.recipes[m.idx]);
+  }
+  return [...new Set(found)];
+}
+
 function findTarget(n) {
   const S = state.session;
   const ords = [[/(첫번째|첫째|1번)/, 0], [/(두번째|둘째|2번)/, 1], [/(세번째|셋째|3번)/, 2], [/(네번째|넷째|4번)/, 3], [/(다섯번째|5번)/, 4]];
   for (const [re, i] of ords) if (re.test(n) && S.items[i]) return { idx: i, rest: n.replace(re, '') };
-  let best = -1, len = 0, title = '';
-  S.items.forEach((it, i) => {
-    const tn = nospace(recipeById(it.rid).title);
-    if (n.includes(tn) && tn.length > len) { best = i; len = tn.length; title = tn; }
-  });
-  if (best >= 0) return { idx: best, rest: n.replace(title, '') };
+  const titles = S.items.map((it) => recipeById(it.rid).title);
+  // 이름 전체를 말했으면 그게 우선
+  let full = -1, len = 0;
+  titles.forEach((t, i) => { const tn = nospace(t); if (n.includes(tn) && tn.length > len) { full = i; len = tn.length; } });
+  if (full >= 0) return { idx: full, rest: n.replace(nospace(titles[full]), '') };
+  const m = bestNameMatch(n, titles);
+  if (m?.ambiguous) {
+    // 헷갈리는 후보 중에 지금 선택된 요리가 있으면 그걸로
+    if (m.ambiguous.includes(S.focus)) return { idx: S.focus, rest: n };
+    return { ambiguous: m.ambiguous };
+  }
+  if (m) return { idx: m.idx, rest: n.replace(m.part, '') };
   return { idx: S.focus, rest: n, implicit: true };
+}
+
+function readAllTimers() {
+  const S = state.session, now = Date.now();
+  const lines = [];
+  S.items.forEach((it) => {
+    if (!it.timerEnd) return;
+    const title = recipeById(it.rid).title;
+    lines.push(it.timerEnd > now ? `${title} ${fmtKo((it.timerEnd - now) / 1000)}` : `${title} 시간 끝남`);
+  });
+  if (!lines.length) { speak('켜진 타이머가 없어요.'); toast('켜진 타이머가 없어요'); return; }
+  toast('⏱ ' + lines.join(' · '), 6000);
+  speak(lines.join(', ') + ' 남았어요.');
 }
 
 /* ---------------- 음성 인식 ---------------- */
@@ -639,6 +743,26 @@ document.addEventListener('pointerdown', () => { requestWakeLock(); if (audioCtx
 $('.nav').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) go(b.dataset.view); });
 $('#micBtn').addEventListener('click', toggleListening);
 $('#settingsBtn').addEventListener('click', openSettings);
+
+/* ---------------- 전체화면 ---------------- */
+// 홈 화면에 추가한 앱은 처음부터 전체화면이라 버튼을 숨긴다
+const installed = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches;
+const canFull = !!document.documentElement.requestFullscreen && !installed;
+function updateFullBtn() {
+  const b = $('#fullBtn');
+  b.hidden = !canFull;
+  const on = !!document.fullscreenElement;
+  b.textContent = on ? '🗗' : '⛶';
+  b.setAttribute('aria-label', on ? '전체화면 끝내기' : '전체화면');
+}
+$('#fullBtn').addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+  } catch (_) { toast('이 브라우저에서는 전체화면을 쓸 수 없어요'); }
+});
+document.addEventListener('fullscreenchange', () => { updateFullBtn(); requestWakeLock(); });
+updateFullBtn();
 
 document.addEventListener('submit', (e) => {
   if (e.target.id !== 'addForm') return;
