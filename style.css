@@ -206,3 +206,10 @@ details summary { cursor: pointer; font-weight: 700; margin: 6px 0; }
 .wake-mic { font-size: 2.6rem; animation: wakePulse 1s infinite alternate; }
 @keyframes wakePop { from { transform: translate(-50%, -50%) scale(.7); opacity: 0; } }
 @keyframes wakePulse { to { transform: scale(1.2); } }
+
+/* 앱 안 확인 창 (브라우저 confirm 대신) */
+.ask-dlg { border: 0; border-radius: 22px; padding: 26px 28px 20px; max-width: 460px; width: 90vw; background: var(--card); color: var(--ink); box-shadow: 0 16px 48px #0004; }
+.ask-dlg::backdrop { background: #0006; }
+.ask-dlg p { margin: 0 0 22px; font-size: 1.25rem; font-weight: 700; line-height: 1.5; }
+.ask-btns { display: flex; gap: 10px; justify-content: flex-end; }
+.ask-btns button { padding: 14px 22px; border-radius: 14px; font-weight: 800; font-size: 1.05rem; }

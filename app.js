@@ -283,8 +283,8 @@ function openEditor(id) {
   f.title.value = r.title; f.ingredients.value = r.ingredients.join('\n'); f.steps.value = r.steps.join('\n'); f.favorite.checked = !!r.favorite;
   $('#editorTitle').textContent = id === 'new' ? '새 레시피' : '레시피 편집';
   $('#deleteRecipe').hidden = id === 'new';
-  $('#deleteRecipe').onclick = () => {
-    if (!confirm(`'${r.title}' 레시피를 삭제할까요?`)) return;
+  $('#deleteRecipe').onclick = async () => {
+    if (!(await ask(`'${r.title}' 레시피를 삭제할까요?`, '삭제'))) return;
     state.recipes = state.recipes.filter((x) => x.id !== id);
     if (r.shared) state.deletedShared = [...(state.deletedShared || []), id];
     state.session.items = state.session.items.filter((i) => i.rid !== id);
@@ -812,6 +812,18 @@ $('.nav').addEventListener('click', (e) => { const b = e.target.closest('[data-v
 $('#micBtn').addEventListener('click', toggleListening);
 $('#settingsBtn').addEventListener('click', openSettings);
 
+/* ---------------- 확인 창 ----------------
+   브라우저 기본 confirm()은 안드로이드 Chrome에서 전체화면을 풀어버려서, 앱 안의 창을 쓴다 */
+function ask(message, okLabel = '확인') {
+  const dlg = $('#askDlg');
+  $('#askMsg').textContent = message;
+  $('#askOk').textContent = okLabel;
+  dlg.returnValue = '';
+  // 설정 창 위에서도 뜰 수 있게 모달로 연다
+  dlg.showModal();
+  return new Promise((resolve) => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
+}
+
 /* ---------------- 전체화면 ---------------- */
 // 홈 화면에 추가한 앱은 처음부터 전체화면이라 버튼을 숨긴다
 const installed = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches;
@@ -867,8 +879,10 @@ document.addEventListener('click', (e) => {
   }
   if ((v = d('step'))) { const [ci, si] = v.split(':').map(Number); state.session.items[ci].step = si; state.session.focus = ci; save(); return renderSession(); }
   if (e.target.id === 'endSession') {
-    if (!confirm('진행 중인 요리를 모두 끝낼까요?')) return;
-    state.session.items = []; save(); return go('home');
+    ask('진행 중인 요리를 모두 끝낼까요?', '모두 끝내기').then((ok) => {
+      if (ok) { state.session.items = []; save(); go('home'); }
+    });
+    return;
   }
   if ((v = d('col')) != null) {
     const it = state.session.items[+v];
@@ -920,8 +934,8 @@ $('#cmdTestBtn').addEventListener('click', () => {
   if (!ok) toast(`"${v}" — 잘 모르겠어요`);
   $('#cmdTest').value = '';
 });
-$('#resetData').addEventListener('click', () => {
-  if (!confirm('장보기 목록, 레시피, 진행 중인 요리가 모두 처음 상태로 돌아가요. 초기화할까요?')) return;
+$('#resetData').addEventListener('click', async () => {
+  if (!(await ask('장보기 목록, 레시피, 진행 중인 요리가 모두 처음 상태로 돌아가요. 초기화할까요?', '초기화'))) return;
   state = defaultState(); save(); $('#settingsDlg').close(); render();
 });
 

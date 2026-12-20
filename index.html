@@ -95,6 +95,15 @@
     </form>
   </dialog>
 
+  <dialog id="askDlg" class="ask-dlg">
+    <form method="dialog">
+      <p id="askMsg"></p>
+      <div class="ask-btns">
+        <button value="cancel" class="ghost">취소</button>
+        <button value="ok" id="askOk" class="primary">확인</button>
+      </div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" hidden></div>
   <div id="wakeOverlay" class="wake-overlay" hidden><span class="wake-mic">🎤</span><span id="wakeText">네! 말씀하세요</span></div>
   <script src="app.js"></script>
