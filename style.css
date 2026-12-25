@@ -162,7 +162,7 @@ dialog label { display: flex; flex-direction: column; gap: 6px; font-weight: 700
 dialog label small { font-weight: 500; color: var(--muted); }
 dialog label.check { flex-direction: row; align-items: center; gap: 12px; }
 dialog label.check input { width: 26px; height: 26px; accent-color: var(--accent); }
-dialog input:not([type]), dialog textarea { padding: 12px 14px; border-radius: 12px; border: 2px solid var(--line); background: #fff; font-weight: 400; user-select: text; outline: none; }
+dialog input:not([type]), dialog input[type=email], dialog input[type=password], dialog textarea { padding: 12px 14px; border-radius: 12px; border: 2px solid var(--line); background: #fff; font-weight: 400; user-select: text; outline: none; }
 dialog input:not([type]):focus, dialog textarea:focus { border-color: var(--accent); }
 dialog textarea { resize: vertical; line-height: 1.5; }
 .two { display: grid; grid-template-columns: 1fr 1.4fr; gap: 16px; }
@@ -232,3 +232,15 @@ details summary { cursor: pointer; font-weight: 700; margin: 6px 0; }
 .cat-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .cat-pick .cat-chip { padding: 7px 14px; font-size: .9rem; }
 .cat-pick input { width: 130px; padding: 8px 12px; border: 2px solid var(--line); border-radius: 12px; background: var(--card); }
+
+/* 함께 쓰기 */
+.cloud-hint { margin-bottom: 14px; font-size: .9rem; color: var(--muted); }
+.cloud-box { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 18px; margin-bottom: 16px; border: 2px solid var(--line); border-radius: 16px; }
+.cloud-box button { flex: none; background: var(--ink); color: #fff; border-radius: 12px; padding: 12px 20px; font-weight: 700; }
+#cloudState { color: var(--muted); font-size: .9rem; }
+dialog.narrow { width: min(480px, 92vw); }
+.dlg-msg { min-height: 1.5em; margin: 0; color: var(--accent); font-weight: 700; }
+.dlg-actions .primary:disabled { opacity: .5; }
+.hint:empty { display: none; }
+.lib-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.lib-head .ghost { flex: none; padding: 8px 16px; font-size: .95rem; }

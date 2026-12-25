@@ -102,7 +102,10 @@ function load() {
   return defaultState();
 }
 let state = load();
-const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
+const saveLocal = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
+const save = () => { saveLocal(); cloud?.localChanged(); };
+let cloud = null; // 아래 "함께 쓰기"에서 만든다
+let cloudStatus = { text: '', ok: false };
 const recipeById = (id) => state.recipes.find((r) => r.id === id);
 
 /* ---------------- 시간 파싱 ---------------- */
@@ -232,6 +235,7 @@ function renderHome() {
   const done = state.shopping.filter((i) => i.checked).sort((a, b) => b.checkedAt - a.checkedAt).slice(0, 16);
   $('#view-home').innerHTML = `
     <h1>사야 할 것 <small>${todo.length}개</small></h1>
+    ${cloud && !cloud.user ? '<button class="ghost cloud-hint" data-login="1">🔗 로그인하면 다른 기기와 목록을 함께 써요</button>' : ''}
     <form class="add-row" id="addForm">
       <input id="addInput" placeholder="직접 입력 (쉼표로 여러 개)" autocomplete="off">
       <button class="primary">추가</button>
@@ -266,11 +270,11 @@ function renderLibrary() {
           ${inSession.has(r.id) ? '<div class="in-session">● 요리 중</div>' : ''}
           <button class="edit" data-edit="${r.id}" aria-label="편집">✎</button>
         </div>`;
-  const newCard = `<button class="recipe-card new" data-edit="new">＋ 새 레시피</button>`;
+  const newCard = `<button class="recipe-card new" data-import="1">🔗 주소로 등록</button><button class="recipe-card new" data-edit="new">＋ 직접 입력</button>`;
   if (!sorted.length) {
     $('#view-library').innerHTML = `
       <h1>무엇을 만들까요?</h1>
-      <div class="empty">아직 레시피가 없어요. PC의 "레시피 등록"으로 넣거나, 아래 버튼으로 직접 만들어 보세요.</div>
+      <div class="empty">아직 레시피가 없어요. 레시피 주소를 넣거나 직접 입력해서 만들어 보세요.</div>
       <div class="recipe-grid" style="margin-top:14px">${newCard}</div>`;
     return;
   }
@@ -287,7 +291,7 @@ function renderLibrary() {
   }
   const chip = (key, label, count) => `<button class="cat-chip ${libCat === key ? 'active' : ''}" data-cat="${esc(key)}">${esc(label)}${count != null ? ` <small>${count}</small>` : ''}</button>`;
   $('#view-library').innerHTML = `
-    <h1>무엇을 만들까요? <small>여러 개를 골라 함께 요리할 수 있어요</small></h1>
+    <div class="lib-head"><h1>무엇을 만들까요? <small>여러 개를 골라 함께 요리할 수 있어요</small></h1><button class="ghost" data-import="1">🔗 주소로 등록</button></div>
     ${n ? `<button class="ghost" data-go="session" style="margin-bottom:12px">← 요리 중인 ${n}개로 돌아가기</button>` : ''}
     <div class="cat-bar">
       ${chip('all', '전체', sorted.length)}
@@ -349,17 +353,19 @@ function markCatChips() {
   const v = $('#editorForm').category.value.trim();
   $$('#catChips [data-setcat]').forEach((b) => b.classList.toggle('active', b.dataset.setcat === v));
 }
-function openEditor(id) {
+/** draft: 주소로 등록할 때 미리 채워 둘 내용 */
+function openEditor(id, draft) {
   // 새 레시피는 지금 보고 있는 분류로 시작한다
   const startCat = libCat !== 'all' && libCat !== 'fav' ? libCat : '';
-  const r = id === 'new' ? { title: '', ingredients: [], steps: [], favorite: libCat === 'fav', category: startCat } : recipeById(id);
+  const r = id === 'new' ? { title: '', ingredients: [], steps: [], favorite: libCat === 'fav', category: startCat, ...draft } : recipeById(id);
   const f = $('#editorForm');
   f.title.value = r.title; f.ingredients.value = r.ingredients.join('\n'); f.steps.value = r.steps.join('\n'); f.favorite.checked = !!r.favorite;
   f.category.value = r.category || '';
   $('#catChips').innerHTML = allCategories().map((c) => `<button type="button" class="cat-chip" data-setcat="${esc(c)}">${esc(c)}</button>`).join('');
   f.category.oninput = markCatChips;
   markCatChips();
-  $('#editorTitle').textContent = id === 'new' ? '새 레시피' : '레시피 편집';
+  $('#editorTitle').textContent = draft ? '확인하고 저장하세요' : id === 'new' ? '새 레시피' : '레시피 편집';
+  $('#editorNote').textContent = draft?.note || '';
   $('#deleteRecipe').hidden = id === 'new';
   $('#deleteRecipe').onclick = async () => {
     if (!(await ask(`'${r.title}' 레시피를 삭제할까요?`, '삭제'))) return;
@@ -377,8 +383,9 @@ function openEditor(id) {
     if (!data.title) return;
     // 분류를 비워 두면 이름으로 짐작한다
     data.category = f.category.value.trim() || guessCategory(data.title);
-    if (id === 'new') state.recipes.push({ id: uid(), lastUsed: 0, ...data });
-    else Object.assign(r, data);
+    if (id === 'new') state.recipes.push({ id: uid(), lastUsed: 0, source: r.source || '', ...data });
+    else if (recipeById(id)) Object.assign(recipeById(id), data);
+    else state.recipes.push({ ...r, ...data }); // 고치는 사이 다른 기기에서 지운 경우
     save(); render();
   };
   dlg.returnValue = '';
@@ -942,6 +949,9 @@ document.addEventListener('click', (e) => {
   if ((v = d('uncheck'))) return setChecked(v, false);
   if (e.target.id === 'clearDone') { state.shopping = state.shopping.filter((i) => !i.checked); save(); return render(); }
   // 레시피
+  if (d('close')) return e.target.closest('dialog').close();
+  if (d('login')) return openLogin();
+  if (d('import')) return openImport();
   if ((v = d('edit'))) return openEditor(v);
   if ((v = d('pick'))) { selected.has(v) ? selected.delete(v) : selected.add(v); return renderLibrary(); }
   if (e.target.id === 'clearSel') { selected.clear(); return renderLibrary(); }
@@ -977,7 +987,7 @@ document.addEventListener('click', (e) => {
 function openSettings() {
   const f = $('#settingsForm'), s = state.settings;
   f.wakeWord.checked = s.wakeWord; f.wakeName.value = s.wakeName; f.tts.checked = s.tts; f.keepAwake.checked = s.keepAwake;
-  renderVoiceDiag();
+  renderVoiceDiag(); renderCloudBox();
   $('#settingsDlg').showModal();
 }
 
@@ -1017,8 +1027,14 @@ $('#cmdTestBtn').addEventListener('click', () => {
   $('#cmdTest').value = '';
 });
 $('#resetData').addEventListener('click', async () => {
-  if (!(await ask('장보기 목록, 레시피, 진행 중인 요리가 모두 처음 상태로 돌아가요. 초기화할까요?', '초기화'))) return;
-  state = defaultState(); save(); $('#settingsDlg').close(); render();
+  // 함께 쓰는 중이면 DB는 건드리지 않고 이 기기만 비운 뒤 다시 받는다
+  const shared = !!state.base;
+  if (!(await ask(shared ? '이 기기의 설정과 진행 중인 요리를 지우고, 목록과 레시피는 다시 받아와요. 초기화할까요?'
+    : '장보기 목록, 레시피, 진행 중인 요리가 모두 처음 상태로 돌아가요. 초기화할까요?', '초기화'))) return;
+  if (shared && !cloud?.user) return toast('다시 받아오려면 먼저 로그인해 주세요');
+  state = defaultState();
+  if (shared) state.base = { shopping: {}, recipes: {} };
+  saveLocal(); cloud?.refresh(); $('#settingsDlg').close(); render();
 });
 
 /* ---------------- 시계 / 시작 ---------------- */
@@ -1031,15 +1047,101 @@ if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => {};
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
-/* ---------------- PC에서 등록한 레시피 받기 ---------------- */
+/* ---------------- 함께 쓰기 (Supabase) ---------------- */
+function renderCloudBox() {
+  const on = !!cloud?.user;
+  $('#cloudState').textContent = on ? `${cloudStatus.ok ? '✅' : '⏳'} ${cloudStatus.text}` : '이 기기에서만 쓰는 중이에요';
+  $('#cloudBtn').textContent = on ? '로그아웃' : '로그인';
+}
+function openLogin() {
+  $('#loginErr').textContent = '';
+  if (!$('#loginDlg').open) $('#loginDlg').showModal();
+}
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, btn = e.submitter || $('#loginBtn');
+  btn.disabled = true; $('#loginErr').textContent = '';
+  try {
+    await cloud.signIn(f.email.value.trim(), f.password.value);
+    $('#loginDlg').close(); toast('로그인했어요. 목록을 맞추고 있어요');
+  } catch (err) { $('#loginErr').textContent = err.message; }
+  f.password.value = ''; btn.disabled = false;
+});
+$('#cloudBtn').addEventListener('click', async () => {
+  if (!cloud?.user) { $('#settingsDlg').close(); return openLogin(); }
+  if (await ask('이 기기에서 로그아웃할까요? 다시 로그인할 때까지 다른 기기와 목록이 맞춰지지 않아요.', '로그아웃')) { await cloud.signOut(); renderCloudBox(); }
+});
+
+/** 다른 기기에서 바뀐 내용을 화면에 반영한다. 입력하던 글자는 지키고, 요리 화면은 레시피가 바뀔 때만 다시 그린다. */
+function renderRemote(kinds) {
+  if (state.view === 'home' && kinds.includes('shopping')) {
+    const el = $('#addInput'), text = el?.value, focused = document.activeElement === el;
+    renderHome();
+    if (text) $('#addInput').value = text;
+    if (focused) $('#addInput').focus();
+  }
+  if (!kinds.includes('recipes')) return;
+  for (const id of selected) if (!recipeById(id)) selected.delete(id);
+  if (state.view !== 'home') render();
+}
+
+/* 주소로 등록 */
+let importRun = 0;
+function openImport() {
+  if (!cloud?.user) { toast('주소로 등록하려면 먼저 로그인해 주세요'); return openLogin(); }
+  const f = $('#importForm');
+  f.reset(); $('#importMsg').textContent = ''; $('#importBtn').disabled = false;
+  $('#importDlg').showModal();
+}
+$('#importDlg').addEventListener('close', () => { importRun++; }); // 닫으면 늦게 온 결과는 버린다
+$('#importForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, text = f.text.value.trim();
+  let url = f.url.value.trim();
+  if (!url && !text) { $('#importMsg').textContent = '레시피 주소나 글을 넣어 주세요.'; return; }
+  if (url && !/^[a-z]+:\/\//i.test(url)) url = 'https://' + url;
+  const run = ++importRun, started = Date.now();
+  const tick = () => { $('#importMsg').textContent = `정리하고 있어요… ${Math.round((Date.now() - started) / 1000)}초 (보통 1분 안에 끝나요)`; };
+  $('#importBtn').disabled = true; tick();
+  const timer = setInterval(() => (run === importRun ? tick() : clearInterval(timer)), 1000);
+  try {
+    const r = await cloud.organize(text ? { text } : { url });
+    if (run !== importRun) return;
+    $('#importDlg').close();
+    openEditor('new', {
+      title: r.title, category: r.category, ingredients: r.ingredients, steps: r.steps, source: url,
+      note: [r.servings, r.note].filter(Boolean).join(' · '),
+    });
+  } catch (err) {
+    if (run === importRun) $('#importMsg').textContent = err.message;
+  } finally {
+    clearInterval(timer);
+    if (run === importRun) $('#importBtn').disabled = false;
+  }
+});
+
+cloud = createCloud({
+  state: () => state,
+  save: saveLocal,
+  changed: renderRemote,
+  status: (text, ok) => {
+    if (/등록되지 않았어요/.test(text) && text !== cloudStatus.text) toast(text, 5000);
+    cloudStatus = { text, ok };
+    renderCloudBox();
+    if (state.view === 'home' && !!$('.cloud-hint') === !!cloud?.user) renderRemote(['shopping']);
+  },
+});
+
+/* ---------------- PC에서 등록한 레시피 받기 (로그인하기 전 기기만) ---------------- */
 // PC의 레시피 등록 도구가 recipes.json에 넣고 올리면, 태블릿이 여기서 받아 합친다.
 // 이미 있는 레시피(태블릿에서 고친 것 포함)는 건드리지 않고, 새 레시피만 추가한다.
 async function syncShared() {
-  if (location.protocol === 'file:') return;
+  if (location.protocol === 'file:' || state.base) return; // 함께 쓰기 시작한 기기는 DB에서 받는다
   try {
     const res = await fetch('recipes.json?t=' + Date.now(), { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
+    if (state.base) return;
     const have = new Set(state.recipes.map((r) => r.id));
     const deleted = new Set(state.deletedShared || []);
     const added = [];

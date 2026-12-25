@@ -34,6 +34,7 @@
   <dialog id="editorDlg">
     <form method="dialog" id="editorForm">
       <h2 id="editorTitle">레시피</h2>
+      <p id="editorNote" class="hint"></p>
       <label>요리 이름 <input name="title" required></label>
       <div class="cat-pick">
         <span class="cat-pick-label">분류</span>
@@ -50,6 +51,37 @@
         <span class="spacer"></span>
         <button value="cancel" formnovalidate>취소</button>
         <button value="save" class="primary">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 주소로 등록 -->
+  <dialog id="importDlg">
+    <form method="dialog" id="importForm">
+      <h2>주소로 레시피 등록</h2>
+      <label>레시피 주소 <input name="url" inputmode="url" placeholder="https://…" autocomplete="off"></label>
+      <label>또는 레시피 글 붙여넣기 <small>(주소가 안 열릴 때 · 글을 넣으면 글로 정리해요)</small><textarea name="text" rows="6"></textarea></label>
+      <p id="importMsg" class="dlg-msg" role="status"></p>
+      <div class="dlg-actions">
+        <button type="button" data-close="1">취소</button>
+        <span class="spacer"></span>
+        <button value="go" class="primary" id="importBtn">정리하기</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 로그인 -->
+  <dialog id="loginDlg" class="narrow">
+    <form method="dialog" id="loginForm">
+      <h2>주방 계정으로 로그인</h2>
+      <p class="hint">이 기기에서 한 번만 하면 돼요.</p>
+      <label>이메일 <input type="email" name="email" autocomplete="username" required></label>
+      <label>비밀번호 <input type="password" name="password" autocomplete="current-password" required></label>
+      <p id="loginErr" class="dlg-msg" role="alert"></p>
+      <div class="dlg-actions">
+        <button type="button" data-close="1">취소</button>
+        <span class="spacer"></span>
+        <button value="go" class="primary" id="loginBtn">로그인</button>
       </div>
     </form>
   </dialog>
@@ -72,6 +104,7 @@
   <dialog id="settingsDlg">
     <form method="dialog" id="settingsForm">
       <h2>설정</h2>
+      <div class="cloud-box"><span><b>다른 기기와 함께 쓰기</b><br><span id="cloudState"></span></span><button type="button" id="cloudBtn">로그인</button></div>
       <label class="check"><input type="checkbox" name="wakeWord"> 호출어를 말해야 명령을 받아요</label>
       <label>호출어 <input name="wakeName"></label>
       <label class="check"><input type="checkbox" name="tts"> 음성으로 읽어주기</label>
@@ -111,6 +144,8 @@
   </dialog>
   <div id="toast" class="toast" hidden></div>
   <div id="wakeOverlay" class="wake-overlay" hidden><span class="wake-mic">🎤</span><span id="wakeText">네! 말씀하세요</span></div>
+  <script src="vendor/supabase.js"></script>
+  <script src="cloud.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
