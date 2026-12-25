@@ -173,6 +173,14 @@ function createCloud(hooks, client = window.supabase?.createClient(CLOUD_URL, CL
       retry = setTimeout(sync, 15000);
     } finally { running = false; }
   }
+  /** 서버 기능을 부른다. 실패하면 화면에 보여줄 문구를 담은 오류를 던진다. */
+  async function invoke(name, body, timeout) {
+    const { data, error } = await client.functions.invoke(name, { body, ...(timeout && { signal: AbortSignal.timeout(timeout) }) });
+    if (!error) return data;
+    let info = {};
+    try { info = await error.context.json(); } catch (_) {}
+    throw Object.assign(new Error(info.error || '서버에 연결하지 못했어요. 인터넷을 확인하고 다시 시도해 주세요.'), { code: info.code });
+  }
   const soon = (ms = 400) => { clearTimeout(timer); timer = setTimeout(sync, ms); };
 
   function setUser(next) {
@@ -210,13 +218,8 @@ function createCloud(hooks, client = window.supabase?.createClient(CLOUD_URL, CL
     },
     refresh: () => soon(0),
     signOut: () => client.auth.signOut({ scope: 'local' }), // 이 기기만 로그아웃
-    async organize(body) {
-      const { data, error } = await client.functions.invoke('kitchen-organize', { body });
-      if (!error) return data;
-      let msg;
-      try { msg = (await error.context.json()).error; } catch (_) {}
-      throw new Error(msg || '서버에 연결하지 못했어요. 인터넷을 확인하고 다시 시도해 주세요.');
-    },
+    organize: (body) => invoke('kitchen-organize', body),
+    think: (body) => invoke('kitchen-voice', body, 20000),
   };
 }
 if (typeof module !== 'undefined') module.exports = { mergeRows, findChanges, prepareFirstJoin, createCloud };

@@ -161,8 +161,8 @@ function beep(freq = 880, dur = 0.15, times = 1) {
 }
 
 let speaking = false, speakGuard;
-function speak(text) {
-  if (!state.settings.tts || !window.speechSynthesis) return;
+function speak(text, after) {
+  if (!state.settings.tts || !window.speechSynthesis) { after?.(); return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'ko-KR'; u.rate = 1.0;
@@ -173,7 +173,7 @@ function speak(text) {
   const done = () => {
     if (finished) return;
     finished = true; clearTimeout(speakGuard);
-    speaking = false; updateMic(); resumeRecognition();
+    speaking = false; after?.(); updateMic(); resumeRecognition();
   };
   u.onend = done; u.onerror = done;
   // 안드로이드 Chrome은 가끔 onend를 안 보내서 듣기가 영영 멈춘다 → 넉넉한 시간이 지나면 강제로 끝낸다
@@ -469,9 +469,11 @@ function moveStep(idx, delta, announce = false) {
 function readStep(idx) {
   const it = state.session.items[idx];
   if (!it) return;
+  speak(stepText(it));
+}
+function stepText(it) {
   const r = recipeById(it.rid);
-  if (it.step >= r.steps.length) speak(`${r.title} 완성이에요.`);
-  else speak(`${r.title}, ${it.step + 1}단계. ${r.steps[it.step]}`);
+  return it.step >= r.steps.length ? `${r.title} 완성이에요.` : `${r.title}, ${it.step + 1}단계. ${r.steps[it.step]}`;
 }
 
 function startTimer(idx, sec) {
@@ -853,13 +855,182 @@ function showWake(command) {
   clearTimeout(wakeHideTimer);
   wakeHideTimer = setTimeout(() => (o.hidden = true), command ? 1800 : 8000);
 }
+function showThinking() {
+  const o = $('#wakeOverlay');
+  $('#wakeText').textContent = '생각하고 있어요…';
+  o.classList.remove('cmd'); o.hidden = false;
+  clearTimeout(wakeHideTimer);
+  wakeHideTimer = setTimeout(() => (o.hidden = true), 25000);
+}
 function hideWake() { clearTimeout(wakeHideTimer); $('#wakeOverlay').hidden = true; }
+
+/* ---------------- Claude가 판단하기 ----------------
+   짧고 분명한 명령은 지금처럼 바로 실행하고, 나머지 말은 서버의 Claude에게 보내 무엇을 할지 정한다.
+   로그인하지 않았거나 인터넷이 끊겼으면 예전처럼 규칙으로만 알아듣는다. */
+const FILLER = /(번째|단계|알려줘|알려|말해줘|말해|켜줘|켜|맞춰줘|맞춰|끄|모두|전부|좀|이제|다|을|를|은|는|이|가|으로|로|에|요|해)/g;
+/** 규칙만으로 틀림없이 알아들을 수 있는 말인가 */
+function isPlainCommand(raw) {
+  const t = raw.replace(/[.?!]/g, ' ').trim(), n = nospace(t);
+  if (/^(장보기|쇼핑|홈|요리|레시피)(화면|목록|보관함)?(보여줘|열어줘|으로|로)?(가자|가줘)?$/.test(n)) return true;
+  const has = (a, b) => a.includes(b) || b.includes(a);
+  let m = t.match(/^(.+?)\s*(?:장보기\s*(?:목록)?에|목록에)?\s*(추가|적어|넣어|사야)\s*(해|해줘|줘|돼|해주세요|해요|된다|해야 돼)?$/);
+  if (m) return !/(뭐|무엇|어떻|어떤|얼마|대신|언제|왜|몇|말고|빼고|타이머|아까|그거|필요|없)/.test(m[1]) && splitItems(m[1]).every((x) => x.split(/\s+/).length <= 2 && x.length <= 10);
+  m = t.match(/^(.+?)\s*(샀어|샀다|샀음|체크|체크해줘)$/);
+  if (m) return splitItems(m[1]).every((x) => state.shopping.some((i) => !i.checked && has(nospace(i.name), nospace(x))));
+  m = n.match(/^(.+?)(하자|만들자|시작하자|요리하자|해먹자|먹자)$/);
+  if (m) return m[1].split(/,|이랑|랑|하고|그리고|및/).filter(Boolean).every((x) => state.recipes.filter((r) => has(nospace(r.title), x)).length === 1);
+  if (!state.session.items.length || (/\d+(분|초|시간)/.test(n) && !/타이머/.test(n))) return false;
+  const target = findTarget(n);
+  if (target.ambiguous) return false;
+  const left = target.rest.replace(CMD_WORDS, '').replace(new RegExp(NUM_RE + '(시간|분반|분|초)', 'g'), '').replace(FILLER, '');
+  return !left;
+}
+
+const aiTalk = []; // 최근 주고받은 말 ("아까 그거"를 알아듣도록)
+let aiRun = 0, aiOffUntil = 0, aiLastError = '';
+const aiReady = () => !!cloud?.user && navigator.onLine && Date.now() > aiOffUntil;
+
+/** Claude에게 보여줄 지금 상황. 답이 오는 사이 목록이 바뀌어도 되게 번호가 가리키는 것도 함께 돌려준다. */
+function aiState() {
+  const recipes = state.recipes.map((r) => r.id), dishes = state.session.items.map((i) => i.rid);
+  const now = Date.now(), lines = [];
+  lines.push(`지금 화면: ${state.view === 'home' ? '장보기' : state.view === 'session' ? '요리 중' : '레시피 고르기'}`);
+  lines.push(`살 것: ${state.shopping.filter((i) => !i.checked).map((i) => i.name).join(', ') || '없음'}`);
+  lines.push('', dishes.length ? '진행 중인 요리:' : '진행 중인 요리: 없음');
+  state.session.items.forEach((it, i) => {
+    const r = recipeById(it.rid);
+    if (!r) return;
+    const timer = !it.timerEnd ? '없음' : it.timerEnd > now ? `${fmtKo((it.timerEnd - now) / 1000)} 남음` : '끝나서 울리는 중';
+    lines.push(`[요리 ${i + 1}] ${r.title}${i === state.session.focus ? ' (지금 선택됨)' : ''} · 타이머: ${timer} · ${it.step >= r.steps.length ? '모든 단계 끝남' : `지금 ${it.step + 1}단계`}`);
+    lines.push(`재료: ${r.ingredients.join(', ')}`, ...r.steps.map((s, k) => `${k + 1}단계: ${s}`));
+  });
+  lines.push('', '레시피 목록 (번호. 이름 | 분류 | 재료):');
+  state.recipes.forEach((r, i) => lines.push(`${i + 1}. ${r.title} | ${catOf(r)} | ${r.ingredients.map(ingredientName).join(', ')}`));
+  return { text: lines.join('\n'), recipes, dishes };
+}
+
+/** Claude가 정한 동작을 실행한다. 읽어 줄 말을 돌려준다. */
+async function runActions(actions, seen) {
+  const S = state.session, say = [];
+  const find = (name) => state.shopping.find((i) => !i.checked && nospace(i.name) === nospace(name))
+    || state.shopping.find((i) => !i.checked && nospace(i.name).includes(nospace(name)));
+  for (const a of actions) {
+    const idx = S.items.findIndex((i) => i.rid === seen.dishes[a.dish - 1]), it = S.items[idx];
+    const needsDish = /_step$|_dish$|^timer_start$/.test(a.type) || (a.type === 'timer_cancel' && a.dish);
+    if (needsDish && !it) { say.push('그 요리를 찾지 못했어요.'); continue; }
+    if (needsDish) { if (state.view !== 'session') go('session'); S.focus = idx; }
+    const r = it && recipeById(it.rid);
+    switch (a.type) {
+      case 'shopping_add': { const added = addShopping(a.names); toast(added.length ? `🛒 ${added.join(', ')} 추가` : '이미 목록에 있어요'); break; }
+      case 'shopping_check': {
+        const hits = a.names.map(find).filter(Boolean);
+        hits.forEach((i) => setChecked(i.id, true));
+        toast(hits.length ? `✓ ${hits.map((i) => i.name).join(', ')} 체크` : '목록에서 찾지 못했어요');
+        break;
+      }
+      case 'shopping_remove': {
+        const hits = a.names.map(find).filter(Boolean);
+        if (hits.length && await askByVoice(`장보기 목록에서 ${hits.map((i) => i.name).join(', ')} 항목을 뺄까요?`, '빼기')) {
+          state.shopping = state.shopping.filter((i) => !hits.some((h) => h.id === i.id)); save(); render();
+          say.push('목록에서 뺐어요.');
+        }
+        break;
+      }
+      case 'start_cooking': startCooking(a.recipes.map((k) => seen.recipes[k - 1]).filter((id) => id && recipeById(id))); break;
+      case 'next_step': moveStep(idx, 1); say.push(stepText(it)); break;
+      case 'previous_step': moveStep(idx, -1); say.push(stepText(it)); break;
+      case 'go_to_step': moveStep(idx, Math.max(1, a.step) - 1 - it.step); say.push(stepText(it)); break;
+      case 'read_step': setFocus(idx); say.push(stepText(it)); break;
+      case 'finish_dish': moveStep(idx, r.steps.length); break;
+      case 'remove_dish':
+        if (await askByVoice(`${r.title} 요리를 화면에서 뺄까요?`, '빼기')) {
+          S.items = S.items.filter((i) => i !== it); save();
+          if (S.items.length) renderSession(); else go('cook');
+          say.push(`${r.title} 요리를 뺐어요.`);
+        }
+        break;
+      case 'end_all':
+        if (S.items.length && await askByVoice('진행 중인 요리를 모두 끝낼까요?', '모두 끝내기')) { S.items = []; save(); go('home'); say.push('요리를 모두 끝냈어요.'); }
+        break;
+      case 'timer_start': startTimer(idx, Math.min(a.seconds, 24 * 3600)); setFocus(idx); break;
+      case 'timer_cancel':
+        if (it) cancelTimer(idx);
+        else { S.items.forEach((x) => { x.timerEnd = null; x.alarm = false; }); save(); if (state.view === 'session') renderSession(); }
+        break;
+      case 'show_shopping': go('home'); break;
+      case 'show_cooking': go('cook'); break;
+    }
+  }
+  return say;
+}
+
+/** 확인 창을 띄우고 소리로도 묻는다. "응" / "아니"로 대답할 수 있다. */
+let voiceAsk = false;
+function askByVoice(message, okLabel) {
+  voiceAsk = true; hideWake();
+  const answer = ask(message, okLabel);
+  speak(message, () => stayAwake(12000));
+  return answer.finally(() => { voiceAsk = false; awakeUntil = 0; updateMic(); });
+}
+/** 호출어 없이도 잠깐 다음 말을 듣는다 */
+function stayAwake(ms) { awakeUntil = Date.now() + ms; updateMic(); setTimeout(updateMic, ms + 100); }
+
+async function askClaude(texts) {
+  const run = ++aiRun, seen = aiState();
+  awakeUntil = 0; updateMic();
+  showHeard(texts[0], true); showThinking();
+  let r;
+  try {
+    r = await cloud.think({ said: texts, state: seen.text, history: aiTalk.filter((h) => Date.now() - h.at < 180000).map(({ said, reply }) => ({ said, reply })) });
+  } catch (e) {
+    if (run !== aiRun) return;
+    aiLastError = e.message;
+    // 키가 없거나 충전 금액이 떨어졌으면 한동안 부르지 않는다
+    if (e.code) { aiOffUntil = Date.now() + 10 * 60 * 1000; toast(`${e.message} 기본 명령만 알아들어요`, 5000); }
+    hideWake();
+    const ok = texts.find((t) => runCommand(t));
+    if (ok) showWake(`✓ ${ok}`);
+    else if (!e.code) toast(e.message, 4000);
+    return;
+  }
+  if (run !== aiRun) return; // 그 사이 새로 말했으면 예전 답은 버린다
+  aiLastError = '';
+  hideWake();
+  if (!r.understood && !r.actions.length && !r.reply) { toast(`"${texts[0]}" — 잘 모르겠어요`); return; }
+  const say = await runActions(r.actions, seen);
+  const text = [r.actions.some((a) => /^(shopping_remove|remove_dish|end_all)$/.test(a.type)) ? '' : r.reply, ...say].filter(Boolean).join(' ');
+  aiTalk.push({ said: texts[0], reply: text, at: Date.now() });
+  if (aiTalk.length > 4) aiTalk.shift();
+  if (!text) return;
+  toast(text, Math.min(12000, 3000 + text.length * 80));
+  speak(text, () => { if (r.expects_answer) stayAwake(10000); });
+}
 
 function handleUtterance(alts) {
   if (!alts.length) return;
   voiceDiag.lastHeard = alts[0];
   const s = state.settings;
   let woke = false;
+  // 소리로 물어본 확인 창에 대답하는 중
+  if (voiceAsk && $('#askDlg').open) {
+    const n = nospace(stripWake(alts[0]) ?? alts[0]).replace(/[.?!,]/g, '');
+    const no = /^(아니|안돼|안해|취소|그만|됐어|노)|지마|말고|말아/.test(n), yes = /^(응|어$|네|예$|그래|좋아|맞아|해줘|빼|끝내|오케이)/.test(n);
+    showHeard(alts[0], no || yes);
+    if (no || yes) $('#askDlg').close(yes ? 'ok' : 'cancel');
+    return;
+  }
+  // 호출어를 끄면 주변 말이 모두 들어오므로, 그때는 Claude에게 보내지 않는다
+  if (aiReady() && (s.wakeWord || Date.now() < awakeUntil)) {
+    const awake = Date.now() < awakeUntil;
+    const texts = alts.map((a) => (s.wakeWord ? stripWake(a) : null) ?? (awake ? a : null)).filter(Boolean);
+    if (texts.length) {
+      const plain = texts.find((t) => isPlainCommand(t));
+      aiRun++;
+      if (plain && runCommand(plain)) { awakeUntil = 0; updateMic(); showHeard(plain, true); showWake(`✓ ${plain}`); beep(1175, 0.06); return; }
+      askClaude([...new Set(texts)]);
+      return;
+    }
+  }
   for (const raw of alts) {
     let text = raw;
     if (s.wakeWord) {
@@ -1007,6 +1178,7 @@ async function renderVoiceDiag() {
     ['듣기 시작한 횟수 / 알아들은 말', `${voiceDiag.starts}번 / ${voiceDiag.results}번`],
     ['마지막으로 들은 말', voiceDiag.lastHeard ? `“${voiceDiag.lastHeard}”` : '없음'],
     ['마지막 오류', voiceDiag.lastError ? `${voiceDiag.lastError} (${ago(voiceDiag.lastErrorAt)})` : '없음'],
+    ['Claude가 판단하기', !cloud?.user ? '꺼짐 (로그인하면 켜져요)' : aiLastError ? `안 됨 ❌ ${aiLastError}` : '켜짐 ✅'],
     ['한국어 읽어주기 음성', koVoice ? '있음 ✅' : '없음 (읽어주기가 안 될 수 있어요)'],
     ['기기', IS_ANDROID ? '안드로이드' : '안드로이드 아님'],
   ];
@@ -1021,9 +1193,9 @@ $('#settingsDlg').addEventListener('close', () => {
 $('#cmdTestBtn').addEventListener('click', () => {
   const v = $('#cmdTest').value.trim();
   if (!v) return;
-  const ok = runCommand((stripWake(v) ?? v).trim());
-  showHeard(v, !!ok);
-  if (!ok) toast(`"${v}" — 잘 모르겠어요`);
+  const said = (stripWake(v) ?? v).trim();
+  $('#settingsDlg').close(); // 결과가 보이도록
+  stayAwake(1000); handleUtterance([said]);
   $('#cmdTest').value = '';
 });
 $('#resetData').addEventListener('click', async () => {
@@ -1170,4 +1342,4 @@ if (!['home', 'library', 'session'].includes(state.view)) state.view = 'home';
 render(); updateMic();
 
 // 테스트/디버그용
-window.kitchen = { runCommand, handleUtterance, stripWake, voiceDiag, state: () => state };
+window.kitchen = { isPlainCommand, runCommand, handleUtterance, stripWake, voiceDiag, state: () => state };

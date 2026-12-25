@@ -39,6 +39,16 @@
 - `kitchen_members`에 등록된 계정만 목록을 보고 고칠 수 있어요. 새 계정은 Supabase 대시보드의 SQL Editor에서 등록해요: `insert into kitchen_members select id from auth.users where email = '계정 이메일';`
 - `recipes.json`은 DB로 처음 옮길 때와 로그인하지 않은 기기에서만 써요.
 
+## 편하게 말하기 (Claude)
+
+로그인한 기기에서는 "요리야" 뒤의 말을 규칙으로 알아듣지 못하면 Claude(`claude-haiku-5-5`)가 판단해요. "다음", "타이머 5분"처럼 분명한 명령은 Claude를 거치지 않고 바로 실행돼요.
+
+- Claude API 키는 Supabase → Edge Functions → Secrets에 `ANTHROPIC_API_KEY`로 넣어요. 쓴 만큼 요금이 나가요.
+- 키가 없거나, 충전 금액이 떨어졌거나, 인터넷이 끊기면 기본 명령만 알아들어요.
+- 목록에서 빼기, 요리 끝내기는 실행하기 전에 물어봐요. "응"이나 "아니"로 대답하면 돼요.
+- 호출어를 끄면 주변 말이 모두 들어오기 때문에 Claude에게 보내지 않아요.
+- 서버 코드는 `supabase/functions/kitchen-voice`에 있어요.
+
 ## 레시피 등록하기
 
 요리 화면의 **🔗 주소로 등록**에 레시피 주소를 넣으면 Gemini가 정리해요. 확인하고 저장하면 모든 기기에 나타나요. 주소가 안 열리는 사이트는 글을 복사해서 붙여넣어요.

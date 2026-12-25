@@ -1,5 +1,5 @@
 // 오프라인에서도 열리도록 앱 파일을 캐시해요. 파일을 고치면 버전을 올려주세요.
-const CACHE = 'kitchen-v13';
+const CACHE = 'kitchen-v14';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './cloud.js', './vendor/supabase.js', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
