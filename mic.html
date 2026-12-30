@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>음성 인식 시험</title>
+<style>
+:root{color-scheme:light}body{font:20px/1.5 system-ui,sans-serif;margin:0;padding:24px;background:#faf7f2;color:#2b2622;max-width:900px;margin:auto}
+h1{font-size:28px;margin:0 0 8px}button,.btn{font:inherit;font-weight:700;padding:16px 28px;border:0;border-radius:14px;background:#d9541e;color:#fff;text-decoration:none;display:inline-block}
+button:disabled{opacity:.45}#now{font-size:34px;font-weight:800;min-height:104px;margin:20px 0;padding:16px;border-radius:14px;background:#fff}
+li{margin:10px 0;padding:12px 16px;background:#fff;border-radius:12px}ol{padding:0;list-style:none}small{display:block;color:#6d625a;word-break:break-all;font-size:15px}
+.btn.alt{background:#4a5a4f}
+</style></head><body>
+<h1>음성 인식 시험</h1>
+<p>버튼을 누르고, 화면에 <b>“지금 말하세요”</b>가 뜰 때마다 <b>“요리야 우유”</b>라고 말하세요. 네 번, 1분쯤 걸려요. 들은 말은 이 화면에만 나오고 저장하지 않아요.</p>
+<button id="go">시험 시작</button>
+<div id="now" role="status">준비됐어요</div>
+<ol id="out"></ol>
+<p><a class="btn alt" href="old/">12월 20일 버전 열기</a></p>
+<script>
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition, $ = (s) => document.querySelector(s);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const add = (title, ok, text, trail) => {
+  const li = document.createElement('li'), b = document.createElement('b'), s = document.createElement('small');
+  b.textContent = `${ok ? '✅' : '❌'} ${title}: ${text}`; s.textContent = trail; li.append(b, s); $('#out').append(li);
+};
+/** 한 가지 설정으로 12초까지 듣고, 어떤 신호가 왔는지 모두 적는다 */
+function listen(opts) {
+  return new Promise((resolve) => {
+    const r = new SR(), t0 = Date.now(), trail = [];
+    let heard = '', done = false;
+    const log = (x) => trail.push(`${((Date.now() - t0) / 1000).toFixed(1)}초 ${x}`);
+    const finish = () => { if (done) return; done = true; clearTimeout(guard); try { r.abort(); } catch (_) {} resolve({ heard, trail: trail.join(' → ') || '아무 신호도 없음' }); };
+    const guard = setTimeout(() => { log('시간 끝'); finish(); }, 12000);
+    r.lang = 'ko-KR'; Object.assign(r, opts);
+    for (const n of ['audiostart', 'soundstart', 'speechstart', 'speechend', 'soundend', 'audioend', 'nomatch']) r['on' + n] = () => { if (!done) log(n); };
+    r.onstart = () => { log('start'); if (!done) $('#now').textContent = '🎤 지금 말하세요: “요리야 우유”'; };
+    r.onerror = (e) => { if (!done) log(`error ${e.error} ${e.message || ''}`); };
+    r.onresult = (e) => {
+      if (done) return;
+      const x = e.results[e.results.length - 1], t = x[0]?.transcript ?? '';
+      log(`${x.isFinal ? '끝난 말' : '듣는 중'} “${t}”`); if (t.trim()) heard = t;
+      if (x.isFinal) setTimeout(finish, 1500);
+    };
+    r.onend = () => { if (!done) log('end'); finish(); };
+    try { r.start(); } catch (e) { log(`켜기 실패 ${e.name}`); finish(); }
+  });
+}
+async function level() {
+  let stream, ctx;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    ctx = new AudioContext(); await ctx.resume();
+    const an = ctx.createAnalyser(), buf = new Float32Array(an.fftSize); ctx.createMediaStreamSource(stream).connect(an);
+    $('#now').textContent = '🎤 지금 말하세요: “요리야 우유”';
+    let max = 0;
+    for (let i = 0; i < 60; i++) { an.getFloatTimeDomainData(buf); for (const v of buf) max = Math.max(max, Math.abs(v)); await wait(100); }
+    return { ok: max > 0.02, text: `가장 큰 소리 ${Math.round(max * 100)}%`, trail: stream.getAudioTracks()[0].label };
+  } catch (e) { return { ok: false, text: '마이크를 열지 못했어요', trail: `${e.name} ${e.message}` }; }
+  finally { stream?.getTracks().forEach((t) => t.stop()); ctx?.close(); }
+}
+$('#go').onclick = async () => {
+  $('#go').disabled = true; $('#out').textContent = '';
+  if (!SR) add('음성 인식', false, '이 브라우저는 지원하지 않아요', navigator.userAgent);
+  else for (const [name, o] of [['가. 가장 단순하게', {}], ['나. 앱과 같은 설정', { continuous: false, interimResults: true, maxAlternatives: 3 }], ['다. 계속 듣기', { continuous: true, interimResults: true }]]) {
+    $('#now').textContent = `${name} 켜는 중…`;
+    const r = await listen(o);
+    add(name, !!r.heard, r.heard ? `“${r.heard}”` : '못 들었어요', r.trail);
+    $('#now').textContent = '잠깐 기다리세요…'; await wait(1500);
+  }
+  $('#now').textContent = '라. 소리 크기 재는 중…';
+  const v = await level(); add('라. 마이크 소리', v.ok, v.text, v.trail);
+  const s = document.createElement('small'); s.textContent = navigator.userAgent + (matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches ? ' · 설치한 앱' : ' · Chrome 창'); $('#out').append(s);
+  $('#now').textContent = '끝났어요. 이 화면을 찍어 주세요'; $('#go').disabled = false;
+};
+</script></body></html>
