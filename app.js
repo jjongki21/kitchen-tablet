@@ -738,7 +738,11 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const IS_ANDROID = /Android/i.test(navigator.userAgent);
 let rec = null, wantListen = false, listening = false, awakeUntil = 0, restartTimer;
 // 진단용 (설정 화면에 보여준다)
-const voiceDiag = { starts: 0, results: 0, lastHeard: '', lastError: '', lastErrorAt: 0 };
+const voiceDiag = { starts: 0, results: 0, revived: 0, lastHeard: '', lastError: '', lastErrorAt: 0, log: [] };
+function voiceLog(what) {
+  voiceDiag.log.push(`${new Date().toTimeString().slice(0, 8)} ${what}`);
+  if (voiceDiag.log.length > 20) voiceDiag.log.shift();
+}
 
 /* 호출어 비교: 소리가 같은 모음을 하나로 본다.
    "대지야"는 인식기가 "돼지야", "데지야", "대지아"로 적기 쉬워서 글자 그대로 비교하면 거의 안 맞는다. */
@@ -768,56 +772,115 @@ const VOICE_ERRORS = {
   'language-not-supported': '이 기기에서 한국어 음성 인식을 쓸 수 없어요. "Google 음성 인식 및 합성" 앱을 확인해 주세요.',
 };
 
+/* 음성 인식기는 끝났다는 신호(end)를 안 보내거나, 다시 켜기에 실패한 채 멈추는 일이 있다(특히 안드로이드 태블릿).
+   그래서 마지막 신호가 온 때를 적어 두고, 너무 오래 조용하면 인식기를 새로 만든다. */
+let starting = false;      // 켜 달라고 했고 아직 start 신호를 못 받음
+let recEventAt = 0;        // 마지막 신호가 온 때
+let recPatience = 0;       // 다음 신호를 기다려 주는 시간(ms). 0이면 끝없이 기다린다
+let partialText = '';      // 아직 끝나지 않은 말. 끝맺음 없이 인식이 끊겨도 잃어버리지 않게 둔다
+let finalText = '';        // 이번 듣기에서 이미 처리한 말 (같은 말이 또 와도 두 번 실행하지 않게)
+let freshWake = false;     // 방금 호출어만 들었음 → 다시 듣기 시작한 때부터 시간을 잰다
+
 function ensureRec() {
   if (rec || !SR) return;
-  rec = new SR();
-  rec.lang = 'ko-KR';
+  const r = rec = new SR();
+  r.lang = 'ko-KR';
   // 안드로이드 Chrome은 continuous 모드에서 결과가 중복되거나 멈추는 일이 있어, 한 마디씩 듣고 다시 시작한다
-  rec.continuous = !IS_ANDROID;
+  r.continuous = !IS_ANDROID;
   // 말하는 도중의 글자도 받아서 화면에 보여준다 (마이크가 듣고 있는지 바로 알 수 있게). 명령은 끝난 말로만 실행한다.
-  rec.interimResults = true;
-  rec.maxAlternatives = 3;
-  rec.onstart = () => { listening = true; voiceDiag.starts++; updateMic(); };
-  rec.onend = () => {
-    listening = false; updateMic();
-    if (wantListen && !speaking) { clearTimeout(restartTimer); restartTimer = setTimeout(safeStart, 250); }
+  r.interimResults = true;
+  r.maxAlternatives = 3;
+  const on = (name, patience, fn) => {
+    r['on' + name] = (e) => {
+      if (r !== rec) return; // 버린 인식기가 뒤늦게 보낸 신호
+      recEventAt = Date.now(); recPatience = IS_ANDROID ? patience : 0;
+      if (name !== 'result') voiceLog(name + (e?.error ? ` ${e.error}` : ''));
+      fn?.(e);
+    };
   };
-  rec.onerror = (e) => {
+  on('start', 15000, () => {
+    starting = false; listening = true; partialText = finalText = ''; voiceDiag.starts++;
+    if (freshWake && Date.now() < awakeUntil) stayAwake(8000);
+    freshWake = false; updateMic();
+  });
+  on('speechstart', 15000);
+  on('speechend', 5000);
+  on('audioend', 5000);
+  on('end', 0, () => {
+    starting = listening = false; updateMic();
+    if (wantListen && !speaking) { clearTimeout(restartTimer); restartTimer = setTimeout(safeStart, 250); }
+    takePartial();
+  });
+  on('error', 5000, (e) => {
     if (e.error === 'no-speech' || e.error === 'aborted') return; // 조용했거나 우리가 멈춘 것
     voiceDiag.lastError = e.error; voiceDiag.lastErrorAt = Date.now();
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'language-not-supported') {
       wantListen = false; updateMic();
     }
     toast(VOICE_ERRORS[e.error] || `음성 인식 오류: ${e.error}`, 6000);
-  };
-  rec.onresult = (e) => {
+  });
+  on('result', 5000, (e) => {
     for (let i = e.resultIndex; i < e.results.length; i++) {
+      let alts = [...e.results[i]].map((a) => a.transcript.trim()).filter(Boolean);
       if (!e.results[i].isFinal) {
-        const partial = e.results[i][0].transcript.trim();
-        if (partial) {
-          showHeard(`${partial} …`, false);
-          // 호출어가 들리면 말이 끝나기 전에 바로 반응한다
-          if (state.settings.wakeWord && stripWake(partial) !== null) showWake();
-          // 기다리는 시간 안에 말을 시작했으면, 말이 끝날 때까지 더 기다린다
-          const left = awakeUntil - Date.now();
-          if (left > 0 && left < 5000) stayAwake(5000);
-        }
+        const partial = alts[0];
+        if (!partial || (finalText && nospace(finalText).startsWith(nospace(partial)))) continue;
+        partialText = partial;
+        showHeard(`${partial} …`, false);
+        // 호출어가 들리면 말이 끝나기 전에 바로 반응한다
+        if (state.settings.wakeWord && stripWake(partial) !== null) showWake();
+        // 기다리는 시간 안에 말을 시작했으면, 말이 끝날 때까지 더 기다린다
+        const left = awakeUntil - Date.now();
+        if (left > 0 && left < 5000) stayAwake(5000);
         continue;
       }
-      voiceDiag.results++;
-      handleUtterance([...e.results[i]].map((a) => a.transcript.trim()).filter(Boolean));
+      if (!alts.length && partialText) alts = [partialText]; // 끝맺음이 빈 채로 오는 기기가 있다
+      partialText = '';
+      if (IS_ANDROID) {
+        recPatience = 2500; // 한 마디가 끝났으니 곧 end가 와야 한다
+        if (!alts.length || (finalText && nospace(finalText) === nospace(alts[0]))) continue;
+        finalText = alts[0];
+      }
+      voiceDiag.results++; voiceLog(`들음 “${alts[0] || ''}”`);
+      handleUtterance(alts);
     }
-  };
+  });
 }
-function safeStart() { if (!rec || listening || speaking || !wantListen) return; try { rec.start(); } catch (_) {} }
-function pauseRecognition() { if (rec && listening) try { rec.abort(); } catch (_) {} }
+/** 끝맺음 없이 끊긴 말이 있으면 그 말로 실행한다 */
+function takePartial() {
+  const text = partialText;
+  partialText = '';
+  if (text && wantListen && !speaking) { voiceLog(`끊긴 말 “${text}”`); handleUtterance([text]); }
+}
+function safeStart() {
+  if (!rec || listening || starting || speaking || !wantListen) return;
+  starting = true; recEventAt = Date.now(); recPatience = 4000;
+  try { rec.start(); } catch (e) { voiceLog(`켜기 실패 ${e.name || ''}`); reviveRec(); }
+}
+function pauseRecognition() { partialText = ''; if (rec && (listening || starting)) try { rec.abort(); } catch (_) {} }
 function resumeRecognition() { if (wantListen) { clearTimeout(restartTimer); restartTimer = setTimeout(safeStart, 300); } }
+/** 멈춘 인식기를 버리고 새로 만든다 */
+function reviveRec() {
+  const old = rec;
+  rec = null; starting = listening = false;
+  try { old?.abort(); } catch (_) {}
+  voiceDiag.revived++; voiceLog('멈춰서 다시 만듦');
+  ensureRec(); recEventAt = Date.now(); recPatience = 0; updateMic();
+  clearTimeout(restartTimer); restartTimer = setTimeout(safeStart, 700);
+  takePartial();
+}
+setInterval(() => {
+  if (!rec || !wantListen || speaking || document.visibilityState !== 'visible') return;
+  const quiet = Date.now() - recEventAt;
+  if (!listening && !starting) { if (quiet > 2000) safeStart(); } // 다시 켜기를 놓쳤다
+  else if (recPatience && quiet > recPatience) reviveRec();
+}, 500);
 
 function toggleListening() {
   if (!SR) { toast('이 브라우저는 음성 인식을 지원하지 않아요. 안드로이드 Chrome에서 열어주세요.', 4000); return; }
   wantListen = !wantListen;
   if (wantListen) { ensureRec(); safeStart(); beep(660, 0.08); }
-  else { awakeUntil = 0; try { rec.abort(); } catch (_) {} }
+  else { awakeUntil = 0; clearTimeout(restartTimer); pauseRecognition(); }
   updateMic();
 }
 
@@ -1038,8 +1101,7 @@ function handleUtterance(alts) {
         woke = true;
         text = after;
         if (!text) {
-          awakeUntil = Date.now() + 8000; updateMic();
-          setTimeout(updateMic, 8100);
+          stayAwake(8000); freshWake = true;
           showHeard(raw, true);
           showWake();
           return;
@@ -1175,11 +1237,13 @@ async function renderVoiceDiag() {
     ['마이크 권한', perm],
     ['지금 상태', !wantListen ? '꺼짐 (🎤를 눌러 켜요)' : speaking ? '말하는 중' : listening ? '듣는 중 ✅' : '다시 시작하는 중'],
     ['듣기 시작한 횟수 / 알아들은 말', `${voiceDiag.starts}번 / ${voiceDiag.results}번`],
+    ['멈춰서 다시 켠 횟수', `${voiceDiag.revived}번`],
     ['마지막으로 들은 말', voiceDiag.lastHeard ? `“${voiceDiag.lastHeard}”` : '없음'],
     ['마지막 오류', voiceDiag.lastError ? `${voiceDiag.lastError} (${ago(voiceDiag.lastErrorAt)})` : '없음'],
     ['Claude가 판단하기', !cloud?.user ? '꺼짐 (로그인하면 켜져요)' : aiLastError ? `안 됨 ❌ ${aiLastError}` : '켜짐 ✅'],
     ['한국어 읽어주기 음성', koVoice ? '있음 ✅' : '없음 (읽어주기가 안 될 수 있어요)'],
     ['기기', IS_ANDROID ? '안드로이드' : '안드로이드 아님'],
+    ['최근 기록', voiceDiag.log.join(' → ') || '없음'],
   ];
   $('#voiceDiag').innerHTML = rows.map(([k, v]) => `<li><b>${esc(k)}</b>: ${esc(v)}</li>`).join('');
 }
