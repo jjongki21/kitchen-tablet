@@ -393,9 +393,20 @@ function openEditor(id, draft) {
 }
 
 /* ---------------- 요리 세션 ---------------- */
+/** 진행 중인 요리에서 레시피가 지워진 것을 뺀다 (다른 기기에서 지우면 생긴다). 남아 있으면 음성 명령과 타이머가 오류로 멈춘다 */
+function pruneSession() {
+  const S = state.session, now = S.items[S.focus];
+  const items = S.items.filter((i) => recipeById(i.rid));
+  if (items.length === S.items.length) return;
+  S.items = items;
+  S.focus = Math.max(0, items.indexOf(now));
+  save();
+  $('#sessionBadge').hidden = !items.length; $('#sessionBadge').textContent = items.length;
+}
+
 function renderSession() {
   const S = state.session;
-  S.items = S.items.filter((i) => recipeById(i.rid));
+  pruneSession();
   if (!S.items.length) {
     $('#view-session').innerHTML = `<div class="empty" style="margin:auto">진행 중인 요리가 없어요.<br><br><button class="primary" data-go="library">레시피 고르기</button></div>`;
     return;
@@ -492,6 +503,7 @@ function cancelTimer(idx) {
 }
 
 function updateTimers() {
+  pruneSession();
   const S = state.session;
   S.items.forEach((it, idx) => {
     const r = recipeById(it.rid);
@@ -524,6 +536,7 @@ setInterval(updateTimers, 500);
 
 /* ---------------- 음성 명령 해석 ---------------- */
 function runCommand(raw) {
+  pruneSession();
   const t = raw.replace(/[.?!]/g, ' ').trim();
   const n = nospace(t);
   if (!n) return false;
@@ -1078,7 +1091,18 @@ async function askClaude(texts) {
   speak(text, () => { if (r.expects_answer) stayAwake(10000); });
 }
 
+/** 처리하다 오류가 나도 조용히 멈추지 않고, 무엇이 잘못됐는지 보여주고 다음 말을 계속 듣는다 */
 function handleUtterance(alts) {
+  try { pruneSession(); hearUtterance(alts); } catch (e) { voiceFailed(e); }
+}
+function voiceFailed(e) {
+  console.error(e);
+  voiceDiag.lastError = `앱 오류: ${e?.message || e}`; voiceDiag.lastErrorAt = Date.now();
+  voiceLog(voiceDiag.lastError);
+  awakeUntil = 0; hideWake(); updateMic();
+  toast('명령을 처리하다 문제가 생겼어요. 다시 말해 주세요', 5000);
+}
+function hearUtterance(alts) {
   if (!alts.length) return;
   voiceDiag.lastHeard = alts[0];
   const s = state.settings;
@@ -1101,7 +1125,7 @@ function handleUtterance(alts) {
       const plain = texts.find((t) => isPlainCommand(t));
       aiRun++;
       if (plain && runCommand(plain)) { awakeUntil = 0; updateMic(); showHeard(plain, true); showWake(`✓ ${plain}`); beep(1175, 0.06); return; }
-      askClaude([...new Set(texts)]);
+      askClaude([...new Set(texts)]).catch(voiceFailed);
       return;
     }
   }
@@ -1329,6 +1353,7 @@ function renderRemote(kinds) {
   }
   if (!kinds.includes('recipes')) return;
   for (const id of selected) if (!recipeById(id)) selected.delete(id);
+  pruneSession();
   if (state.view !== 'home') render();
 }
 
