@@ -160,7 +160,7 @@ function beep(freq = 880, dur = 0.15, times = 1) {
   } catch (_) {}
 }
 
-let speaking = false, speakGuard;
+let speaking = false, speakGuard, nowSpeaking = null;
 function speak(text, after) {
   if (!state.settings.tts || !window.speechSynthesis) { after?.(); return; }
   speechSynthesis.cancel();
@@ -168,11 +168,11 @@ function speak(text, after) {
   u.lang = 'ko-KR'; u.rate = 1.0;
   const ko = speechSynthesis.getVoices().find((v) => v.lang.startsWith('ko'));
   if (ko) u.voice = ko;
-  speaking = true; pauseRecognition();
-  let finished = false;
+  speaking = true; nowSpeaking = u; pauseRecognition();
   const done = () => {
-    if (finished) return;
-    finished = true; clearTimeout(speakGuard);
+    // 새 말이 끼어들어 끊긴 말의 끝 신호는 무시한다 (새 말을 읽는 도중에 마이크가 켜져 제 목소리를 듣지 않도록)
+    if (nowSpeaking !== u) return;
+    nowSpeaking = null; clearTimeout(speakGuard);
     speaking = false; after?.(); updateMic(); resumeRecognition();
   };
   u.onend = done; u.onerror = done;
@@ -503,6 +503,8 @@ function updateTimers() {
         beep(988, 0.25, 4);
         speak(`${r.title} 타이머가 끝났어요.`);
         $(`.col[data-col="${idx}"]`)?.classList.add('alarm');
+        // 장보기 화면 등 다른 화면에서는 어느 요리인지 글로도 알린다
+        if (state.view !== 'session') toast(`⏰ ${r.title} 타이머 끝!`, 6000);
         setFocus(idx); // 알람이 울린 요리를 명령 대상으로 → "타이머 꺼"만 말해도 꺼진다
       }
       if (bar) bar.innerHTML = left > 0
@@ -516,14 +518,6 @@ function updateTimers() {
       return;
     }
     if (bar) bar.dataset.html = '';
-  });
-  // 장보기 화면 등 다른 화면에 있어도 알람은 울린다
-  if (state.view !== 'session') S.items.forEach((it, idx) => {
-    if (it.timerEnd && !it.alarm && it.timerEnd <= Date.now()) {
-      it.alarm = true; S.focus = idx; save(); beep(988, 0.25, 4);
-      speak(`${recipeById(it.rid).title} 타이머가 끝났어요.`);
-      toast(`⏰ ${recipeById(it.rid).title} 타이머 끝!`, 6000);
-    }
   });
 }
 setInterval(updateTimers, 500);
@@ -804,6 +798,9 @@ function ensureRec() {
           showHeard(`${partial} …`, false);
           // 호출어가 들리면 말이 끝나기 전에 바로 반응한다
           if (state.settings.wakeWord && stripWake(partial) !== null) showWake();
+          // 기다리는 시간 안에 말을 시작했으면, 말이 끝날 때까지 더 기다린다
+          const left = awakeUntil - Date.now();
+          if (left > 0 && left < 5000) stayAwake(5000);
         }
         continue;
       }
@@ -1020,7 +1017,9 @@ function handleUtterance(alts) {
     return;
   }
   // 호출어를 끄면 주변 말이 모두 들어오므로, 그때는 Claude에게 보내지 않는다
-  if (aiReady() && (s.wakeWord || Date.now() < awakeUntil)) {
+  // 호출어만 말했으면("요리야") 다른 후보에 붙은 잡음은 보지 않고, 아래에서 다음 말을 기다린다
+  const onlyWake = s.wakeWord && stripWake(alts[0]) === '';
+  if (!onlyWake && aiReady() && (s.wakeWord || Date.now() < awakeUntil)) {
     const awake = Date.now() < awakeUntil;
     const texts = alts.map((a) => (s.wakeWord ? stripWake(a) : null) ?? (awake ? a : null)).filter(Boolean);
     if (texts.length) {
