@@ -777,9 +777,11 @@ const VOICE_ERRORS = {
 let starting = false;      // 켜 달라고 했고 아직 start 신호를 못 받음
 let recEventAt = 0;        // 마지막 신호가 온 때
 let recPatience = 0;       // 다음 신호를 기다려 주는 시간(ms). 0이면 끝없이 기다린다
+let failedStarts = 0;      // 잇달아 켜지지 않은 횟수. 느린 기기일 수 있으니 그만큼 더 오래 기다린다
+let deafSince = 0;         // 듣지 못하고 있는 때부터 (화면에 사실대로 보여주려고)
 let partialText = '';      // 아직 끝나지 않은 말. 끝맺음 없이 인식이 끊겨도 잃어버리지 않게 둔다
 let finalText = '';        // 이번 듣기에서 이미 처리한 말 (같은 말이 또 와도 두 번 실행하지 않게)
-let freshWake = false;     // 방금 호출어만 들었음 → 다시 듣기 시작한 때부터 시간을 잰다
+let freshWake = 0;         // 호출어만 들은 때 → 다시 듣기 시작한 때부터 시간을 잰다
 
 function ensureRec() {
   if (rec || !SR) return;
@@ -794,15 +796,18 @@ function ensureRec() {
     r['on' + name] = (e) => {
       if (r !== rec) return; // 버린 인식기가 뒤늦게 보낸 신호
       recEventAt = Date.now(); recPatience = IS_ANDROID ? patience : 0;
+      // start 신호 없이 소리나 결과부터 오는 기기도 있다. 그것도 켜진 것으로 본다
+      if (!/^(end|error|audioend)$/.test(name)) { starting = false; listening = true; failedStarts = 0; }
       if (name !== 'result') voiceLog(name + (e?.error ? ` ${e.error}` : ''));
       fn?.(e);
     };
   };
   on('start', 15000, () => {
-    starting = false; listening = true; partialText = finalText = ''; voiceDiag.starts++;
-    if (freshWake && Date.now() < awakeUntil) stayAwake(8000);
-    freshWake = false; updateMic();
+    partialText = finalText = ''; voiceDiag.starts++;
+    if (Date.now() - freshWake < 20000) stayAwake(8000);
+    freshWake = 0; updateMic();
   });
+  on('audiostart', 15000);
   on('speechstart', 15000);
   on('speechend', 5000);
   on('audioend', 5000);
@@ -854,7 +859,7 @@ function takePartial() {
 }
 function safeStart() {
   if (!rec || listening || starting || speaking || !wantListen) return;
-  starting = true; recEventAt = Date.now(); recPatience = 4000;
+  starting = true; recEventAt = Date.now(); recPatience = 8000 * 2 ** Math.min(failedStarts, 2); // 8초 → 16초 → 32초
   try { rec.start(); } catch (e) { voiceLog(`켜기 실패 ${e.name || ''}`); reviveRec(); }
 }
 function pauseRecognition() { partialText = ''; if (rec && (listening || starting)) try { rec.abort(); } catch (_) {} }
@@ -862,6 +867,7 @@ function resumeRecognition() { if (wantListen) { clearTimeout(restartTimer); res
 /** 멈춘 인식기를 버리고 새로 만든다 */
 function reviveRec() {
   const old = rec;
+  if (!listening) failedStarts++;
   rec = null; starting = listening = false;
   try { old?.abort(); } catch (_) {}
   voiceDiag.revived++; voiceLog('멈춰서 다시 만듦');
@@ -870,6 +876,7 @@ function reviveRec() {
   takePartial();
 }
 setInterval(() => {
+  updateMic();
   if (!rec || !wantListen || speaking || document.visibilityState !== 'visible') return;
   const quiet = Date.now() - recEventAt;
   if (!listening && !starting) { if (quiet > 2000) safeStart(); } // 다시 켜기를 놓쳤다
@@ -880,18 +887,23 @@ function toggleListening() {
   if (!SR) { toast('이 브라우저는 음성 인식을 지원하지 않아요. 안드로이드 Chrome에서 열어주세요.', 4000); return; }
   wantListen = !wantListen;
   if (wantListen) { ensureRec(); safeStart(); beep(660, 0.08); }
-  else { awakeUntil = 0; clearTimeout(restartTimer); pauseRecognition(); }
+  else { awakeUntil = freshWake = 0; clearTimeout(restartTimer); pauseRecognition(); }
   updateMic();
 }
 
 function updateMic() {
   const b = $('#micBtn');
   const awake = state.settings.wakeWord && Date.now() < awakeUntil;
+  // 한 마디마다 껐다 켜는 짧은 틈은 빼고, 정말로 듣지 못하고 있으면 사실대로 보여준다
+  if (!wantListen || speaking || listening) deafSince = 0;
+  else deafSince = deafSince || Date.now();
+  const deaf = deafSince && Date.now() - deafSince > 1500;
   b.classList.toggle('on', wantListen);
   b.classList.toggle('awake', wantListen && awake);
   b.classList.toggle('speaking', speaking);
   $('#micLabel').textContent = !wantListen ? '음성 꺼짐'
     : speaking ? '말하는 중'
+    : deaf ? (failedStarts ? '마이크가 안 켜져요' : '마이크 켜는 중…')
     : awake ? '말씀하세요'
     : state.settings.wakeWord ? `"${state.settings.wakeName}" 대기` : '듣는 중';
 }
@@ -1101,7 +1113,7 @@ function handleUtterance(alts) {
         woke = true;
         text = after;
         if (!text) {
-          stayAwake(8000); freshWake = true;
+          stayAwake(8000); freshWake = Date.now();
           showHeard(raw, true);
           showWake();
           return;
